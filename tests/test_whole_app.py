@@ -681,19 +681,20 @@ class WholeAppUnitTests(unittest.TestCase):
         self.assertIn("generativelanguage.googleapis.com/v1beta/openai/", g_params[1])
         self.assertEqual(g_params[2], "gemini-2.5-flash")
 
-        # 4. If primary hits 413 and OpenAI-compat Gemini models hit 404, native Gemini REST recovers cleanly
+        # 4. If primary hits 413 and OpenAI-compat Gemini models hit 404, native Gemini REST recovers cleanly and latches
         fb_404 = MagicMock()
         fb_404.invoke.side_effect = RuntimeError("Error code: 404")
-        alt_cls = MagicMock()
-        alt_cls.return_value.invoke.side_effect = RuntimeError("Error code: 404")
         with (
+            patch.object(agent_mod, "_PREFER_NATIVE_GEMINI", False),
             patch.object(agent_mod, "_gemini_params", ("AIza-k", "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-1.5-flash")),
-            patch.object(agent_mod, "ChatOpenAI", alt_cls),
             patch.object(agent_mod, "_invoke_gemini_native_rest", return_value=AIMessage(content="Recovered on native Gemini.")) as native_mock,
         ):
             recovered = agent_mod._invoke_with_fallback(primary_mock, fb_404, [HumanMessage(content="hi")])
+            recovered2 = agent_mod._invoke_with_fallback(primary_mock, fb_404, [HumanMessage(content="hi2")])
         self.assertEqual(recovered.content, "Recovered on native Gemini.")
-        self.assertEqual(native_mock.call_count, 1)
+        self.assertEqual(recovered2.content, "Recovered on native Gemini.")
+        self.assertEqual(native_mock.call_count, 2)
+        self.assertEqual(fb_404.invoke.call_count, 1)  # Second call skipped 404 probe directly
 
         # 5. Orphaned tool_calls from previously aborted turns are stripped cleanly by _trim_history_for_llm
         orphan_msgs = [
@@ -716,6 +717,20 @@ class WholeAppUnitTests(unittest.TestCase):
             }
         )
         self.assertEqual(filtered, ["gemini-flash-latest", "gemini-2.5-pro"])
+
+        # 7. Native REST sends thinkingBudget=0 to eliminate Gemini 2.5 thinking latency
+        sent_bodies = []
+        class _FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self): return json.dumps({"candidates": [{"content": {"parts": [{"text": "Fast reply"}]}}]}).encode()
+        def _fake_urlopen(req, timeout=25):
+            sent_bodies.append(json.loads(req.data.decode()))
+            return _FakeResp()
+        with patch.object(agent_mod, "_CACHED_GEMINI_MODEL", None), patch.object(agent_mod, "urlopen", side_effect=_fake_urlopen):
+            fast_res = agent_mod._invoke_gemini_native_rest("AIza-k", "gemini-2.5-flash", [HumanMessage(content="hi")])
+        self.assertEqual(fast_res.content, "Fast reply")
+        self.assertEqual(sent_bodies[0]["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0)
 
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)

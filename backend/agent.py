@@ -150,14 +150,15 @@ verifier_llm = ChatOpenAI(
 _gemini_params = _resolve_gemini_fallback_params()
 if _gemini_params:
     _g_key, _g_url, _g_model = _gemini_params
+    _g_effort = "none" if "flash" in _g_model.lower() else None
     _fallback_llm: Optional[ChatOpenAI] = ChatOpenAI(
-        api_key=_g_key, base_url=_g_url, model=_g_model, streaming=True, use_responses_api=False,
+        api_key=_g_key, base_url=_g_url, model=_g_model, streaming=True, use_responses_api=False, reasoning_effort=_g_effort,
     )
     _fallback_grader_llm: Optional[ChatOpenAI] = ChatOpenAI(
-        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, streaming=False, use_responses_api=False,
+        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, streaming=False, use_responses_api=False, reasoning_effort=_g_effort,
     )
     _fallback_verifier_llm: Optional[ChatOpenAI] = ChatOpenAI(
-        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, max_tokens=1024, streaming=False, use_responses_api=False,
+        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, max_tokens=1024, streaming=False, use_responses_api=False, reasoning_effort=_g_effort,
     )
 else:
     _fallback_llm = None
@@ -295,6 +296,7 @@ _NON_TEXT_GEMINI_TAGS = (
     "bisect",
 )
 _CACHED_GEMINI_MODEL: Optional[str] = None
+_PREFER_NATIVE_GEMINI: bool = False
 
 
 def _is_not_found_error(exc: Exception) -> bool:
@@ -357,10 +359,15 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
     if not contents:
         contents = [{"role": "user", "parts": [{"text": "Hello"}]}]
 
-    payload: dict[str, Any] = {"contents": contents}
+    payload: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}},
+    }
     if sys_parts:
         payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
     body = json.dumps(payload).encode("utf-8")
+    plain_payload = {k: v for k, v in payload.items() if k != "generationConfig"}
+    plain_body = json.dumps(plain_payload).encode("utf-8")
 
     candidates: list[str] = []
     for cand in (_CACHED_GEMINI_MODEL, model_hint, *_GEMINI_ALT_MODELS):
@@ -370,12 +377,12 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
     last_err: Optional[Exception] = None
     tried: set[str] = set()
 
-    def _post_model(model_name: str) -> AIMessage:
+    def _post_model(model_name: str, req_body: bytes = body) -> AIMessage:
         global _CACHED_GEMINI_MODEL
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         req = Request(
             url,
-            data=body,
+            data=req_body,
             headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             method="POST",
         )
@@ -394,9 +401,15 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
                 continue
             tried.add(model_name)
             try:
-                return _post_model(model_name)
+                return _post_model(model_name, body)
             except HTTPError as exc:
                 err_body = exc.read().decode("utf-8", errors="replace")[:220]
+                if exc.code == 400 and "thinking" in err_body.lower():
+                    try:
+                        return _post_model(model_name, plain_body)
+                    except HTTPError as plain_exc:
+                        err_body = plain_exc.read().decode("utf-8", errors="replace")[:220]
+                        exc = plain_exc
                 last_err = RuntimeError(f"Gemini REST {exc.code} ({model_name}): {err_body}")
                 if exc.code == 404 or (exc.code == 400 and "not supported" in err_body.lower()):
                     continue
@@ -415,6 +428,8 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
 
 
 def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], config: Optional[dict] = None):
+    global _PREFER_NATIVE_GEMINI
+
     def _call(runnable: Any):
         return runnable.invoke(msgs, config=config) if config is not None else runnable.invoke(msgs)
 
@@ -423,31 +438,15 @@ def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], 
     except Exception as exc:
         if fallback is not None and (_is_quota_or_size_error(exc) or _is_not_found_error(exc)):
             print(f"[llm] Primary error ({type(exc).__name__}) -> falling back to Gemini", flush=True)
+            if _PREFER_NATIVE_GEMINI and _gemini_params:
+                g_key, _, first_model = _gemini_params
+                return _invoke_gemini_native_rest(g_key, first_model, msgs)
             try:
                 return _call(fallback)
             except Exception as fb_exc:
-                if _is_not_found_error(fb_exc) and _gemini_params:
-                    g_key, g_url, first_model = _gemini_params
-                    is_tool_bound = isinstance(fallback, RunnableBinding)
-                    base_fb = fallback.bound if is_tool_bound else fallback
-                    for alt_model in _GEMINI_ALT_MODELS:
-                        if alt_model == first_model:
-                            continue
-                        alt_llm = ChatOpenAI(
-                            api_key=g_key,
-                            base_url=g_url,
-                            model=alt_model,
-                            streaming=bool(getattr(base_fb, "streaming", False)),
-                            temperature=getattr(base_fb, "temperature", 0.7),
-                            max_tokens=getattr(base_fb, "max_tokens", None),
-                            use_responses_api=False,
-                        )
-                        alt_runnable = alt_llm.bind_tools(tools) if is_tool_bound else alt_llm
-                        try:
-                            return _call(alt_runnable)
-                        except Exception as alt_exc:
-                            if not _is_not_found_error(alt_exc):
-                                raise
+                if _gemini_params and (_is_not_found_error(fb_exc) or getattr(fb_exc, "status_code", None) == 400):
+                    _PREFER_NATIVE_GEMINI = True
+                    g_key, _, first_model = _gemini_params
                     return _invoke_gemini_native_rest(g_key, first_model, msgs)
                 raise
         if _is_not_found_error(exc) and _base_url and "generativelanguage.googleapis.com" in _base_url:
