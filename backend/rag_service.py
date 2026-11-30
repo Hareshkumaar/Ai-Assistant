@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any, Optional
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 import uuid
 
 from dotenv import load_dotenv
@@ -42,6 +45,71 @@ def _vector_stack_available() -> bool:
         return True
     except ImportError:
         return False
+
+
+def _get_hf_token() -> str:
+    token = (os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACEHUB_API_TOKEN") or "").strip()
+    if not token or token.lower().startswith(("your_", "hf_your", "placeholder")):
+        return ""
+    return token
+
+
+def _l2_normalize(vec: list[float]) -> list[float]:
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm <= 0.0:
+        return vec
+    return [round(v / norm, 6) for v in vec]
+
+
+def _hf_embed_texts(texts: list[str]) -> Optional[list[list[float]]]:
+    """Call Hugging Face Router feature-extraction for BAAI/bge-small-en-v1.5 (pure stdlib)."""
+    token = _get_hf_token()
+    if not token or not texts:
+        return None
+
+    url = f"https://router.huggingface.co/hf-inference/models/{_EMBEDDING_MODEL}/pipeline/feature-extraction"
+    all_vecs: list[list[float]] = []
+
+    for start in range(0, len(texts), 32):
+        batch_texts = texts[start : start + 32]
+        body = json.dumps({"inputs": batch_texts, "options": {"wait_for_model": True}}).encode("utf-8")
+        raw_resp = None
+        for attempt in range(2):
+            req = Request(
+                url,
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urlopen(req, timeout=20) as resp:
+                    raw_resp = json.loads(resp.read().decode("utf-8"))
+                break
+            except HTTPError as exc:
+                if exc.code in (503, 529) and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                return None
+            except Exception:
+                return None
+
+        if not isinstance(raw_resp, list) or len(raw_resp) != len(batch_texts):
+            return None
+
+        for item in raw_resp:
+            if isinstance(item, list) and item and isinstance(item[0], list):
+                dim = len(item[0])
+                n_tok = len(item)
+                pooled = [sum(tok[d] for tok in item) / n_tok for d in range(dim)]
+                all_vecs.append(_l2_normalize([float(x) for x in pooled]))
+            elif isinstance(item, list):
+                all_vecs.append(_l2_normalize([float(x) for x in item]))
+            else:
+                return None
+    return all_vecs
 
 
 def get_embedding_model_name() -> str:
@@ -144,23 +212,32 @@ def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 120) -> list[st
     return chunks
 
 
-def _sync_rag_docs_batch(safe_id: str, prepared: list[tuple[dict[str, Any], list[dict[str, Any]], list[str]]]) -> None:
-    """Batch-persist newly uploaded RAG docs and chunk texts into Firestore in 1 RPC."""
+def _sync_rag_docs_batch(
+    safe_id: str,
+    prepared: list[tuple[dict[str, Any], list[dict[str, Any]], list[str]]],
+    vectors_by_doc: Optional[dict[str, list[list[float]]]] = None,
+) -> None:
+    """Batch-persist newly uploaded RAG docs, chunk texts, and compact vectors into Firestore in 1 RPC."""
     try:
         parent_ref = db.collection("user_rag").document(safe_id)
         if hasattr(db, "batch"):
             batch = db.batch()
             batch.set(parent_ref, {"updated_at": time.time()}, merge=True)
             for doc_meta, chunk_dicts, _ in prepared:
-                doc_ref = parent_ref.collection("docs").document(doc_meta["id"])
-                batch.set(doc_ref, {**doc_meta, "chunk_texts": [c["text"] for c in chunk_dicts]})
+                payload: dict[str, Any] = {**doc_meta, "chunk_texts": [c["text"] for c in chunk_dicts]}
+                dvecs = (vectors_by_doc or {}).get(doc_meta["id"])
+                if dvecs and len(dvecs) == len(chunk_dicts) and len(dvecs) <= 150:
+                    payload["chunk_vectors"] = dvecs
+                batch.set(parent_ref.collection("docs").document(doc_meta["id"]), payload)
             batch.commit()
         else:
             parent_ref.set({"updated_at": time.time()}, merge=True)
             for doc_meta, chunk_dicts, _ in prepared:
-                parent_ref.collection("docs").document(doc_meta["id"]).set(
-                    {**doc_meta, "chunk_texts": [c["text"] for c in chunk_dicts]}
-                )
+                payload = {**doc_meta, "chunk_texts": [c["text"] for c in chunk_dicts]}
+                dvecs = (vectors_by_doc or {}).get(doc_meta["id"])
+                if dvecs and len(dvecs) == len(chunk_dicts) and len(dvecs) <= 150:
+                    payload["chunk_vectors"] = dvecs
+                parent_ref.collection("docs").document(doc_meta["id"]).set(payload)
     except Exception:
         pass
 
@@ -173,7 +250,7 @@ def _delete_rag_doc_from_db(safe_id: str, doc_id: str) -> None:
 
 
 def _hydrate_store_from_db(user_id: str, safe_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Any]:
-    """Restore a user's RAG docs from Firestore (and build FAISS when available)."""
+    """Restore a user's RAG docs from Firestore (FAISS locally or float vectors on serverless)."""
     try:
         snaps = list(db.collection("user_rag").document(safe_id).collection("docs").stream())
     except Exception:
@@ -187,6 +264,9 @@ def _hydrate_store_from_db(user_id: str, safe_id: str) -> tuple[list[dict[str, A
 
     docs: list[dict[str, Any]] = []
     chunks: list[dict[str, Any]] = []
+    serverless_vecs: list[list[float]] = []
+    all_have_vectors = True
+
     for rec in records:
         doc_id = rec.get("id")
         if not doc_id:
@@ -209,8 +289,13 @@ def _hydrate_store_from_db(user_id: str, safe_id: str) -> tuple[list[dict[str, A
                     "text": piece,
                 }
             )
+        rec_vecs = rec.get("chunk_vectors")
+        if isinstance(rec_vecs, list) and len(rec_vecs) == len(texts):
+            serverless_vecs.extend(rec_vecs)
+        else:
+            all_have_vectors = False
 
-    index = None
+    index: Any = None
     if chunks and _vector_stack_available():
         import faiss
 
@@ -218,6 +303,12 @@ def _hydrate_store_from_db(user_id: str, safe_id: str) -> tuple[list[dict[str, A
         vecs = _encode_texts(embedder, [c["text"] for c in chunks])
         index = faiss.IndexFlatIP(vecs.shape[1])
         index.add(vecs)
+    elif chunks and all_have_vectors and len(serverless_vecs) == len(chunks):
+        index = serverless_vecs
+    elif chunks and _get_hf_token():
+        hf_vecs = _hf_embed_texts([c["text"] for c in chunks])
+        if hf_vecs and len(hf_vecs) == len(chunks):
+            index = hf_vecs
 
     _persist_user_store(user_id, docs, chunks, index)
     return docs, chunks, index
@@ -234,6 +325,7 @@ def _load_user_store(user_id: str) -> tuple[list[dict[str, Any]], list[dict[str,
     docs_path = udir / "docs.json"
     chunks_path = udir / "chunks.json"
     index_path = udir / "index.faiss"
+    vectors_path = udir / "vectors.json"
 
     if not docs_path.is_file():
         docs, chunks, index = _hydrate_store_from_db(user_id, safe_id)
@@ -242,11 +334,15 @@ def _load_user_store(user_id: str) -> tuple[list[dict[str, Any]], list[dict[str,
 
     docs = json.loads(docs_path.read_text(encoding="utf-8")) if docs_path.is_file() else []
     chunks = json.loads(chunks_path.read_text(encoding="utf-8")) if chunks_path.is_file() else []
-    index = None
+    index: Any = None
     if index_path.is_file() and chunks and _vector_stack_available():
         import faiss
 
         index = faiss.read_index(str(index_path))
+    elif vectors_path.is_file() and chunks:
+        loaded_vecs = json.loads(vectors_path.read_text(encoding="utf-8"))
+        if isinstance(loaded_vecs, list) and len(loaded_vecs) == len(chunks):
+            index = loaded_vecs
 
     _USER_CACHE[user_id] = (udir_str, docs, chunks, index)
     return docs, chunks, index
@@ -263,20 +359,32 @@ def _persist_user_store(
     (udir / "docs.json").write_text(json.dumps(docs), encoding="utf-8")
     (udir / "chunks.json").write_text(json.dumps(chunks), encoding="utf-8")
     index_path = udir / "index.faiss"
+    vectors_path = udir / "vectors.json"
 
-    if index is None or not chunks or not _vector_stack_available():
+    if not chunks or index is None:
         if index_path.is_file():
             index_path.unlink()
+        if vectors_path.is_file():
+            vectors_path.unlink()
         _USER_CACHE[user_id] = (udir_str, docs, chunks, None)
-    else:
+    elif isinstance(index, list):
+        if index_path.is_file():
+            index_path.unlink()
+        vectors_path.write_text(json.dumps(index), encoding="utf-8")
+        _USER_CACHE[user_id] = (udir_str, docs, chunks, index)
+    elif _vector_stack_available():
         import faiss
 
+        if vectors_path.is_file():
+            vectors_path.unlink()
         faiss.write_index(index, str(index_path))
         _USER_CACHE[user_id] = (udir_str, docs, chunks, index)
+    else:
+        _USER_CACHE[user_id] = (udir_str, docs, chunks, None)
 
 
 def index_user_documents(user_id: str, files: list[tuple[str, bytes]]) -> list[dict[str, Any]]:
-    """Extract, chunk, persist to Firestore, and incrementally embed when vector stack is available."""
+    """Extract, chunk, persist to Firestore, and embed via local BGE+FAISS or HF Router BGE."""
     prepared: list[tuple[dict[str, Any], list[dict[str, Any]], list[str]]] = []
     all_new_texts: list[str] = []
 
@@ -311,21 +419,37 @@ def index_user_documents(user_id: str, files: list[tuple[str, bytes]]) -> list[d
 
     use_vectors = _vector_stack_available()
     new_vectors = None
+    hf_vectors = None
     if use_vectors:
         embedder = _get_embedder()
         new_vectors = _encode_texts(embedder, all_new_texts)
+    elif _get_hf_token():
+        hf_vectors = _hf_embed_texts(all_new_texts)
 
     with _RAG_LOCK:
         docs, chunks, index = _load_user_store(user_id)
         docs = list(docs)
         chunks = list(chunks)
+        vectors_by_doc: dict[str, list[list[float]]] = {}
 
         if use_vectors and new_vectors is not None:
             import faiss
 
-            if index is None:
+            if index is None or isinstance(index, list):
                 index = faiss.IndexFlatIP(new_vectors.shape[1])
             index.add(new_vectors)
+        elif hf_vectors is not None:
+            offset = 0
+            for doc_meta, chunk_dicts, _ in prepared:
+                cnt = len(chunk_dicts)
+                vectors_by_doc[doc_meta["id"]] = hf_vectors[offset : offset + cnt]
+                offset += cnt
+            if isinstance(index, list) and len(index) == len(chunks):
+                index = list(index) + hf_vectors
+            elif not chunks:
+                index = list(hf_vectors)
+            else:
+                index = None
 
         uploaded_metas: list[dict[str, Any]] = []
         safe_id = _safe_user_id(user_id)
@@ -334,7 +458,7 @@ def index_user_documents(user_id: str, files: list[tuple[str, bytes]]) -> list[d
             chunks.extend(chunk_dicts)
             uploaded_metas.append(doc_meta)
 
-        _sync_rag_docs_batch(safe_id, prepared)
+        _sync_rag_docs_batch(safe_id, prepared, vectors_by_doc=vectors_by_doc)
         _persist_user_store(user_id, docs, chunks, index)
     return uploaded_metas
 
@@ -353,7 +477,7 @@ def list_user_documents(user_id: str) -> list[dict[str, Any]]:
 
 
 def delete_user_document(user_id: str, doc_id: str) -> bool:
-    """Remove a document and rebuild FAISS directly from stored vectors when available."""
+    """Remove a document and rebuild FAISS or serverless float vectors without re-embedding."""
     with _RAG_LOCK:
         docs, chunks, index = _load_user_store(user_id)
         new_docs = [d for d in docs if d["id"] != doc_id]
@@ -363,12 +487,12 @@ def delete_user_document(user_id: str, doc_id: str) -> bool:
         keep_indices = [i for i, c in enumerate(chunks) if c["doc_id"] != doc_id]
         new_chunks = [chunks[i] for i in keep_indices]
 
-        new_index = None
+        new_index: Any = None
         if new_chunks and _vector_stack_available():
             import faiss
             import numpy as np
 
-            if index is not None and index.ntotal == len(chunks):
+            if index is not None and not isinstance(index, list) and index.ntotal == len(chunks):
                 all_vecs = index.reconstruct_n(0, index.ntotal)
                 kept_vecs = np.asarray(all_vecs[keep_indices], dtype="float32")
                 new_index = faiss.IndexFlatIP(kept_vecs.shape[1])
@@ -378,6 +502,8 @@ def delete_user_document(user_id: str, doc_id: str) -> bool:
                 vecs = _encode_texts(embedder, [c["text"] for c in new_chunks])
                 new_index = faiss.IndexFlatIP(vecs.shape[1])
                 new_index.add(vecs)
+        elif new_chunks and isinstance(index, list) and len(index) == len(chunks):
+            new_index = [index[i] for i in keep_indices]
 
         _persist_user_store(user_id, new_docs, new_chunks, new_index)
         _delete_rag_doc_from_db(_safe_user_id(user_id), doc_id)
@@ -424,13 +550,13 @@ def _lexical_rank_chunks(chunks: list[dict[str, Any]], query: str, top_k: int) -
 
 
 def retrieve_user_chunks(user_id: str, query: str, top_k: int = 3) -> list[dict[str, Any]]:
-    """Run vector search (FAISS + BGE locally) or pure-Python lexical fallback on serverless."""
+    """Run BAAI/bge-small-en-v1.5 search (local FAISS, or HF Router cosine on Vercel) with lexical fallback."""
     with _RAG_LOCK:
-        _, chunks, index = _load_user_store(user_id)
+        docs, chunks, index = _load_user_store(user_id)
         if not chunks:
             return []
 
-        if index is not None and _vector_stack_available():
+        if index is not None and not isinstance(index, list) and _vector_stack_available():
             embedder = _get_embedder()
             q_vec = _encode_texts(embedder, [_BGE_QUERY_PREFIX + query.strip()])
             k = min(max(1, top_k), len(chunks))
@@ -443,5 +569,23 @@ def retrieve_user_chunks(user_id: str, query: str, top_k: int = 3) -> list[dict[
                     item["score"] = float(score)
                     results.append(item)
             return results
+
+        if _get_hf_token():
+            chunk_vecs = index if (isinstance(index, list) and len(index) == len(chunks)) else None
+            if chunk_vecs is None:
+                chunk_vecs = _hf_embed_texts([c["text"] for c in chunks])
+                if chunk_vecs and len(chunk_vecs) == len(chunks):
+                    _persist_user_store(user_id, docs, chunks, chunk_vecs)
+
+            q_vecs = _hf_embed_texts([_BGE_QUERY_PREFIX + query.strip()]) if chunk_vecs else None
+            if chunk_vecs and q_vecs:
+                qv = q_vecs[0]
+                scored = [
+                    (sum(a * b for a, b in zip(qv, cv)), chunk)
+                    for cv, chunk in zip(chunk_vecs, chunks)
+                ]
+                scored.sort(key=lambda pair: pair[0], reverse=True)
+                k = min(max(1, top_k), len(chunks))
+                return [{**chunk, "score": float(score)} for score, chunk in scored[:k]]
 
         return _lexical_rank_chunks(chunks, query, top_k=top_k)

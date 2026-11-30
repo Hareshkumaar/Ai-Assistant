@@ -517,6 +517,59 @@ class WholeAppUnitTests(unittest.TestCase):
             self.assertTrue(rag_service.delete_user_document("user_vercel", uploaded[0]["id"]))
             self.assertEqual(len(rag_service.list_user_documents("user_vercel")), 1)
 
+    def test_hf_router_bge_embeddings_on_vercel_serverless(self) -> None:
+        """Verify Vercel uses HF Router BAAI/bge-small-en-v1.5 vectors, Firestore hydration, and cosine ranking."""
+
+        def fake_urlopen(req, timeout=20):
+            payload = json.loads(req.data.decode("utf-8"))
+            inputs = payload["inputs"]
+            vecs = []
+            for txt in inputs:
+                low = txt.lower()
+                # Orthogonal 3D vectors for clear cosine ranking test
+                if "leave" in low or "vacation" in low or "time off" in low:
+                    vecs.append([0.9, 0.1, 0.0])
+                elif "salary" in low or "payroll" in low:
+                    vecs.append([0.0, 0.9, 0.1])
+                else:
+                    vecs.append([0.0, 0.0, 1.0])
+            resp = MagicMock()
+            resp.__enter__.return_value.read.return_value = json.dumps(vecs).encode("utf-8")
+            return resp
+
+        with (
+            patch.dict(os.environ, {"HF_TOKEN": "hf_test_token_123"}),
+            patch.object(rag_service, "_vector_stack_available", return_value=False),
+            patch.object(rag_service, "urlopen", side_effect=fake_urlopen) as mock_open,
+        ):
+            uploaded = rag_service.index_user_documents(
+                "user_hf",
+                [
+                    ("leave.txt", b"Annual vacation leave policy is 20 days."),
+                    ("payroll.txt", b"Salary deposits occur monthly."),
+                ],
+            )
+            self.assertEqual(len(uploaded), 2)
+            req_sent = mock_open.call_args[0][0]
+            self.assertIn("router.huggingface.co/hf-inference/models/", req_sent.full_url)
+            self.assertEqual(req_sent.get_header("Authorization"), "Bearer hf_test_token_123")
+
+            # Synonym query ("time off" -> not a literal keyword in leave.txt!) ranks leave.txt top via BGE vector
+            hits = rag_service.retrieve_user_chunks("user_hf", "time off", top_k=2)
+            self.assertEqual(hits[0]["filename"], "leave.txt")
+            self.assertGreater(hits[0]["score"], 0.85)
+
+            # Wipe /tmp cache -> hydrates stored vectors directly from Firestore with zero extra HF embed calls for chunks
+            import shutil
+
+            shutil.rmtree(self.test_rag_root / "user_hf", ignore_errors=True)
+            rag_service._USER_CACHE.clear()
+            calls_before = mock_open.call_count
+            hits2 = rag_service.retrieve_user_chunks("user_hf", "payroll", top_k=2)
+            self.assertEqual(hits2[0]["filename"], "payroll.txt")
+            # Only 1 query embedding call needed (chunk vectors restored directly from Firestore!)
+            self.assertEqual(mock_open.call_count - calls_before, 1)
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")
