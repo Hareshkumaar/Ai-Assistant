@@ -127,6 +127,7 @@ llm = ChatOpenAI(
     base_url=_base_url,
     model=_model,
     streaming=True,
+    use_responses_api=False,
 )
 grader_llm = ChatOpenAI(
     api_key=_api_key,
@@ -134,6 +135,7 @@ grader_llm = ChatOpenAI(
     model=_model,
     temperature=0,
     streaming=False,
+    use_responses_api=False,
 )
 verifier_llm = ChatOpenAI(
     api_key=_api_key,
@@ -142,19 +144,20 @@ verifier_llm = ChatOpenAI(
     temperature=0,
     max_tokens=1024,
     streaming=False,
+    use_responses_api=False,
 )
 
 _gemini_params = _resolve_gemini_fallback_params()
 if _gemini_params:
     _g_key, _g_url, _g_model = _gemini_params
     _fallback_llm: Optional[ChatOpenAI] = ChatOpenAI(
-        api_key=_g_key, base_url=_g_url, model=_g_model, streaming=True,
+        api_key=_g_key, base_url=_g_url, model=_g_model, streaming=True, use_responses_api=False,
     )
     _fallback_grader_llm: Optional[ChatOpenAI] = ChatOpenAI(
-        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, streaming=False,
+        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, streaming=False, use_responses_api=False,
     )
     _fallback_verifier_llm: Optional[ChatOpenAI] = ChatOpenAI(
-        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, max_tokens=1024, streaming=False,
+        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, max_tokens=1024, streaming=False, use_responses_api=False,
     )
 else:
     _fallback_llm = None
@@ -278,6 +281,94 @@ def _is_not_found_error(exc: Exception) -> bool:
     return getattr(exc, "status_code", None) == 404 or "404" in str(exc)
 
 
+def _list_live_gemini_models(api_key: str) -> list[str]:
+    try:
+        req = Request(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            headers={"x-goog-api-key": api_key},
+            method="GET",
+        )
+        with urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        flash_models: list[str] = []
+        other_models: list[str] = []
+        for item in data.get("models") or []:
+            methods = item.get("supportedGenerationMethods") or []
+            name = _clean_gemini_model(item.get("name"))
+            if "generateContent" in methods and "gemini" in name.lower():
+                if "flash" in name.lower():
+                    flash_models.append(name)
+                else:
+                    other_models.append(name)
+        return (flash_models + other_models)[:4]
+    except Exception:
+        return []
+
+
+def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMessage]) -> AIMessage:
+    """Direct native Gemini REST generateContent call used if OpenAI-compat endpoint returns 404."""
+    sys_parts: list[str] = []
+    contents: list[dict[str, Any]] = []
+    for m in msgs:
+        text = m.content if isinstance(m.content, str) else str(m.content)
+        if not text:
+            continue
+        if isinstance(m, SystemMessage):
+            sys_parts.append(text)
+        elif isinstance(m, AIMessage):
+            contents.append({"role": "model", "parts": [{"text": text}]})
+        else:
+            contents.append({"role": "user", "parts": [{"text": text}]})
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": "Hello"}]}]
+
+    payload: dict[str, Any] = {"contents": contents}
+    if sys_parts:
+        payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
+    body = json.dumps(payload).encode("utf-8")
+
+    candidates = [model_hint] + [m for m in _GEMINI_ALT_MODELS if m != model_hint]
+    last_err: Optional[Exception] = None
+    tried: set[str] = set()
+
+    def _post_model(model_name: str) -> AIMessage:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        req = Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        with urlopen(req, timeout=25) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        cands = data.get("candidates") or []
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        out_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        return AIMessage(content=out_text)
+
+    for cand in candidates:
+        tried.add(cand)
+        try:
+            return _post_model(cand)
+        except HTTPError as exc:
+            last_err = RuntimeError(f"Gemini REST {exc.code} ({cand}): {exc.read().decode('utf-8', errors='replace')[:180]}")
+            if exc.code != 404:
+                raise last_err from exc
+
+    for discovered in _list_live_gemini_models(api_key):
+        if discovered in tried:
+            continue
+        tried.add(discovered)
+        try:
+            return _post_model(discovered)
+        except HTTPError as exc:
+            last_err = RuntimeError(f"Gemini REST {exc.code} ({discovered}): {exc.read().decode('utf-8', errors='replace')[:180]}")
+            if exc.code != 404:
+                raise last_err from exc
+
+    raise last_err or RuntimeError(f"Gemini models unavailable ({', '.join(sorted(tried))})")
+
+
 def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], config: Optional[dict] = None):
     def _call(runnable: Any):
         return runnable.invoke(msgs, config=config) if config is not None else runnable.invoke(msgs)
@@ -304,6 +395,7 @@ def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], 
                             streaming=bool(getattr(base_fb, "streaming", False)),
                             temperature=getattr(base_fb, "temperature", 0.7),
                             max_tokens=getattr(base_fb, "max_tokens", None),
+                            use_responses_api=False,
                         )
                         alt_runnable = alt_llm.bind_tools(tools) if is_tool_bound else alt_llm
                         try:
@@ -311,16 +403,19 @@ def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], 
                         except Exception as alt_exc:
                             if not _is_not_found_error(alt_exc):
                                 raise
+                    return _invoke_gemini_native_rest(g_key, first_model, msgs)
                 raise
+        if _is_not_found_error(exc) and _base_url and "generativelanguage.googleapis.com" in _base_url:
+            return _invoke_gemini_native_rest(_api_key, _model, msgs)
         raise
 
 
 def _trim_history_for_llm(
     messages: list[BaseMessage],
-    max_messages: int = 12,
-    max_tool_chars: int = 500,
+    max_messages: int = 8,
+    max_tool_chars: int = 400,
 ) -> list[BaseMessage]:
-    """Keep recent turns bounded and compact older ToolMessages to avoid TPM overflows."""
+    """Keep recent turns bounded, clean orphaned tool calls, and compact older ToolMessages."""
     if len(messages) > max_messages:
         start = len(messages) - max_messages
         while start < len(messages) and not isinstance(messages[start], HumanMessage):
@@ -329,9 +424,22 @@ def _trim_history_for_llm(
     else:
         trimmed = list(messages)
 
+    answered_ids = {
+        getattr(m, "tool_call_id", None)
+        for m in trimmed
+        if isinstance(m, ToolMessage) and getattr(m, "tool_call_id", None)
+    }
     last_human_idx = max((i for i, m in enumerate(trimmed) if isinstance(m, HumanMessage)), default=-1)
     out: list[BaseMessage] = []
     for idx, m in enumerate(trimmed):
+        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+            valid_tcs = [tc for tc in m.tool_calls if tc.get("id") in answered_ids]
+            if len(valid_tcs) != len(m.tool_calls):
+                if valid_tcs:
+                    out.append(AIMessage(content=m.content or "", tool_calls=valid_tcs))
+                elif m.content:
+                    out.append(AIMessage(content=m.content))
+                continue
         if (
             isinstance(m, ToolMessage)
             and idx < last_human_idx
@@ -980,6 +1088,7 @@ def stream_agent(
         configurable["user_id"] = user_id
 
     emitted_stages: set[str] = set()
+    streamed_nodes: set[str] = set()
     for msg_chunk, meta in target_agent.stream(
         _build_initial_state(user_input, guest=guest, attachments=attachments),
         config={"configurable": configurable},
@@ -1003,7 +1112,18 @@ def stream_agent(
         elif node in ("agent_node", "guest_node") and isinstance(msg_chunk, AIMessageChunk):
             content = msg_chunk.content
             if isinstance(content, str) and content:
+                streamed_nodes.add(node)
                 yield {"type": "token", "content": content}
+        elif (
+            node in ("agent_node", "guest_node")
+            and isinstance(msg_chunk, AIMessage)
+            and node not in streamed_nodes
+            and not getattr(msg_chunk, "tool_calls", None)
+        ):
+            content = msg_chunk.content
+            if isinstance(content, str) and content:
+                for tok in re.findall(r"\S+\s*|\n", content):
+                    yield {"type": "token", "content": tok}
         elif node in ("deliver_rag", "rag_fallback") and isinstance(msg_chunk, AIMessage):
             content = msg_chunk.content
             if isinstance(content, str) and content:

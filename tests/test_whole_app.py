@@ -681,17 +681,28 @@ class WholeAppUnitTests(unittest.TestCase):
         self.assertIn("generativelanguage.googleapis.com/v1beta/openai/", g_params[1])
         self.assertEqual(g_params[2], "gemini-2.5-flash")
 
-        # 4. If primary hits 413 and first Gemini model hits 404, fallback automatically retries alternate Gemini models
+        # 4. If primary hits 413 and OpenAI-compat Gemini models hit 404, native Gemini REST recovers cleanly
         fb_404 = MagicMock()
         fb_404.invoke.side_effect = RuntimeError("Error code: 404")
         alt_cls = MagicMock()
-        alt_cls.return_value.invoke.return_value = AIMessage(content="Recovered on alt Gemini.")
+        alt_cls.return_value.invoke.side_effect = RuntimeError("Error code: 404")
         with (
             patch.object(agent_mod, "_gemini_params", ("AIza-k", "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-1.5-flash")),
             patch.object(agent_mod, "ChatOpenAI", alt_cls),
+            patch.object(agent_mod, "_invoke_gemini_native_rest", return_value=AIMessage(content="Recovered on native Gemini.")) as native_mock,
         ):
             recovered = agent_mod._invoke_with_fallback(primary_mock, fb_404, [HumanMessage(content="hi")])
-        self.assertEqual(recovered.content, "Recovered on alt Gemini.")
+        self.assertEqual(recovered.content, "Recovered on native Gemini.")
+        self.assertEqual(native_mock.call_count, 1)
+
+        # 5. Orphaned tool_calls from previously aborted turns are stripped cleanly by _trim_history_for_llm
+        orphan_msgs = [
+            HumanMessage(content="prev"),
+            AIMessage(content="", tool_calls=[{"name": "search_uploaded_docs", "args": {"query": "x"}, "id": "tc_orphan", "type": "tool_call"}]),
+            HumanMessage(content="hh"),
+        ]
+        cleaned_hist = agent_mod._trim_history_for_llm(orphan_msgs)
+        self.assertEqual([m.content for m in cleaned_hist], ["prev", "hh"])
 
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
