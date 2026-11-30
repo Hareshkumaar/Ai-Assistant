@@ -1,0 +1,200 @@
+/* Custom styles complementing Tailwind CSS for the unified dark bento workspace */
+html, body {
+  background-color: #161616;
+  color: #ececec;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Keep dark background inside Chrome/Edge autofilled inputs */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #242424 inset !important;
+  -webkit-text-fill-color: #ffffff !important;
+  caret-color: #ffffff;
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+/* Subtle dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Voice Mode Orb aligned with Landing Periwinkle & Signature Orange palette */
+@keyframes orbDarkLight {
+  0%, 100% {
+    background-position: 0% 50%;
+    filter: brightness(0.84) saturate(1.08);
+    box-shadow: 0 0 18px rgba(150, 173, 248, 0.35), inset 0 0 16px rgba(17, 24, 39, 0.45);
+    transform: scale(0.96);
+  }
+  50% {
+    background-position: 100% 50%;
+    filter: brightness(1.14) saturate(1.12);
+    box-shadow: 0 0 32px rgba(251, 60, 0, 0.48), inset 0 0 14px rgba(255, 255, 255, 0.65);
+    transform: scale(1.04);
+  }
+}
+
+@keyframes orbSpeakPulse {
+  0%, 100% {
+    filter: brightness(0.85);
+    box-shadow: 0 0 22px rgba(150, 173, 248, 0.42);
+    transform: scale(0.95);
+  }
+  50% {
+    filter: brightness(1.22);
+    box-shadow: 0 0 40px rgba(251, 60, 0, 0.62);
+    transform: scale(1.07);
+  }
+}
+
+.voice-orb {
+  width: 74px;
+  height: 74px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #c7d4ff 28%, #96adf8 56%, #fb3c00 94%);
+  background-size: 180% 180%;
+  animation: orbDarkLight 2.4s ease-in-out infinite;
+  transition: transform 0.15s ease, filter 0.2s ease;
+}
+
+.voice-orb.orb-speaking {
+  animation: orbSpeakPulse 0.9s ease-in-out infinite;
+}
+
+.voice-orb.orb-muted {
+  animation: none;
+  filter: brightness(0.45) grayscale(0.4);
+  box-shadow: none;
+  transform: scale(0.94);
+}
+
+/* Streaming cursor dot */
+@keyframes blinkDot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+.stream-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  background: #fb3c00;
+  border-radius: 2px;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  animation: blinkDot 0.9s ease-in-out infinite;
+}
+
+/* Assistant markdown typography matching ChatGPT */
+.assistant-prose {
+  color: #ececec;
+  font-size: 15px;
+  line-height: 1.7;
+}
+.assistant-prose h1,
+.assistant-prose h2,
+.assistant-prose h3,
+.assistant-prose h4 {
+  color: #ffffff;
+  font-weight: 600;
+  margin-top: 1.15rem;
+  margin-bottom: 0.45rem;
+  line-height: 1.35;
+}
+.assistant-prose h1 { font-size: 1.25rem; }
+.assistant-prose h2 { font-size: 1.1rem; }
+.assistant-prose h3,
+.assistant-prose h4 { font-size: 0.98rem; }
+.assistant-prose p {
+  margin-bottom: 0.75rem;
+}
+.assistant-prose p:last-child {
+  margin-bottom: 0;
+}
+.assistant-prose strong {
+  color: #ffffff;
+  font-weight: 600;
+}
+.assistant-prose em {
+  color: #e5e5e5;
+  font-style: italic;
+}
+.assistant-prose ul, .assistant-prose ol {
+  margin: 0.45rem 0 0.85rem 1.35rem;
+}
+.assistant-prose ul {
+  list-style-type: disc;
+}
+.assistant-prose ol {
+  list-style-type: decimal;
+}
+.assistant-prose li {
+  margin-bottom: 0.35rem;
+  padding-left: 0.2rem;
+}
+.assistant-prose code {
+  background: #1c1c1c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 0.1rem 0.38rem;
+  border-radius: 6px;
+  font-size: 0.86em;
+  color: #f3f3f3;
+}
+.assistant-prose pre {
+  background: #121212;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+.assistant-prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.assistant-prose a {
+  color: #96adf8;
+  text-decoration: underline;
+}
+.assistant-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+  font-size: 13.5px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.assistant-prose th,
+.assistant-prose td {
+  text-align: left;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+.assistant-prose th {
+  background: #171717;
+  color: #ffffff;
+  font-weight: 600;
+}
+.assistant-prose td:last-child,
+.assistant-prose th:last-child {
+  border-right: none;
+}
+.assistant-prose tr:last-child td {
+  border-bottom: none;
+}

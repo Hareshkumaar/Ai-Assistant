@@ -1,0 +1,13 @@
+.env
+venv/
+__pycache__/
+*.pyc
+*.pickle
+*.log
+.pytest_cache/
+.data/
+.vercel/
+auth/*credentials.json
+auth/*token.pickle
+firebase/serviceAccountKey.json
+firebase/*.json
