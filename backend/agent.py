@@ -10,7 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from dotenv import load_dotenv
-from typing import TypedDict, Annotated, Optional, Iterator
+from typing import Any, TypedDict, Annotated, Optional, Iterator
 import os
 import re
 import threading
@@ -80,7 +80,28 @@ def _resolve_llm_params() -> tuple[str, Optional[str], str]:
             os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
             os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
         )
+    if _is_configured(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        return (
+            (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip(),
+            os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+            os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+        )
     return ("not-configured", None, "gpt-4o-mini")
+
+
+def _resolve_gemini_fallback_params() -> Optional[tuple[str, str, str]]:
+    """Return Gemini OpenAI-compatible credentials for automatic token/rate-limit failover."""
+    key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    if not _is_configured(key):
+        return None
+    primary_key, _, _ = _resolve_llm_params()
+    if key == primary_key:
+        return None
+    return (
+        key,
+        os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+        os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+    )
 
 
 # -------------------
@@ -108,6 +129,23 @@ verifier_llm = ChatOpenAI(
     max_tokens=1024,
     streaming=False,
 )
+
+_gemini_params = _resolve_gemini_fallback_params()
+if _gemini_params:
+    _g_key, _g_url, _g_model = _gemini_params
+    _fallback_llm: Optional[ChatOpenAI] = ChatOpenAI(
+        api_key=_g_key, base_url=_g_url, model=_g_model, streaming=True,
+    )
+    _fallback_grader_llm: Optional[ChatOpenAI] = ChatOpenAI(
+        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, streaming=False,
+    )
+    _fallback_verifier_llm: Optional[ChatOpenAI] = ChatOpenAI(
+        api_key=_g_key, base_url=_g_url, model=_g_model, temperature=0, max_tokens=1024, streaming=False,
+    )
+else:
+    _fallback_llm = None
+    _fallback_grader_llm = None
+    _fallback_verifier_llm = None
 
 # -------------------
 # 2. Tools
@@ -194,6 +232,74 @@ tools = [
 ]
 
 llm_with_tools = llm.bind_tools(tools)
+_fallback_llm_with_tools = _fallback_llm.bind_tools(tools) if _fallback_llm is not None else None
+
+
+def _is_quota_or_size_error(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status in (413, 429):
+        return True
+    msg = str(exc).lower()
+    return any(
+        marker in msg
+        for marker in (
+            "413",
+            "429",
+            "rate limit",
+            "rate_limit",
+            "tokens per minute",
+            "tpm",
+            "request too large",
+            "too many requests",
+            "quota",
+            "resource_exhausted",
+        )
+    )
+
+
+def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], config: Optional[dict] = None):
+    try:
+        return primary.invoke(msgs, config=config) if config is not None else primary.invoke(msgs)
+    except Exception as exc:
+        if fallback is not None and _is_quota_or_size_error(exc):
+            print(f"[llm] Primary limit/size error ({type(exc).__name__}) -> falling back to Gemini", flush=True)
+            return fallback.invoke(msgs, config=config) if config is not None else fallback.invoke(msgs)
+        raise
+
+
+def _trim_history_for_llm(
+    messages: list[BaseMessage],
+    max_messages: int = 12,
+    max_tool_chars: int = 500,
+) -> list[BaseMessage]:
+    """Keep recent turns bounded and compact older ToolMessages to avoid TPM overflows."""
+    if len(messages) > max_messages:
+        start = len(messages) - max_messages
+        while start < len(messages) and not isinstance(messages[start], HumanMessage):
+            start += 1
+        trimmed = list(messages[start:]) if start < len(messages) else list(messages[-4:])
+    else:
+        trimmed = list(messages)
+
+    last_human_idx = max((i for i, m in enumerate(trimmed) if isinstance(m, HumanMessage)), default=-1)
+    out: list[BaseMessage] = []
+    for idx, m in enumerate(trimmed):
+        if (
+            isinstance(m, ToolMessage)
+            and idx < last_human_idx
+            and isinstance(m.content, str)
+            and len(m.content) > max_tool_chars
+        ):
+            out.append(
+                ToolMessage(
+                    content=m.content[:max_tool_chars] + "\n...[truncated previous tool output]",
+                    tool_call_id=m.tool_call_id,
+                    name=getattr(m, "name", None),
+                )
+            )
+        else:
+            out.append(m)
+    return out
 
 # -------------------
 # 3. State
@@ -411,7 +517,7 @@ def agent_node(state: AgentState, config: RunnableConfig):
     else:
         prompt += "\n\nUser currently has no uploaded documents."
 
-    history = list(state["messages"])
+    history = _trim_history_for_llm(list(state["messages"]))
     attached: list[str] = []
     attached_names = ""
     if history:
@@ -429,7 +535,12 @@ def agent_node(state: AgentState, config: RunnableConfig):
 
     msgs = [SystemMessage(content=prompt), *history]
     if attached:
-        response = llm_with_tools.invoke(msgs, config={"tags": ["internal_rag"]})
+        response = _invoke_with_fallback(
+            llm_with_tools,
+            _fallback_llm_with_tools,
+            msgs,
+            config={"tags": ["internal_rag"]},
+        )
         tool_calls = getattr(response, "tool_calls", None) or []
         if not any(tc.get("name") == "search_uploaded_docs" for tc in tool_calls):
             raw_text = state["messages"][-1].content
@@ -446,13 +557,13 @@ def agent_node(state: AgentState, config: RunnableConfig):
                 ],
             )
     else:
-        response = llm_with_tools.invoke(msgs)
+        response = _invoke_with_fallback(llm_with_tools, _fallback_llm_with_tools, msgs)
     return {"messages": [response]}
 
 
 def guest_node(state: AgentState):
-    msgs = [SystemMessage(content=_GUEST_SYSTEM_PROMPT), *state["messages"]]
-    response = llm.invoke(msgs)
+    msgs = [SystemMessage(content=_GUEST_SYSTEM_PROMPT), *_trim_history_for_llm(list(state["messages"]))]
+    response = _invoke_with_fallback(llm, _fallback_llm, msgs)
     return {"messages": [response]}
 
 
@@ -540,7 +651,9 @@ def grade_docs_node(state: AgentState):
         'Respond ONLY with valid JSON: {"relevant": true or false, "rewritten_query": "..."}'
     )
     attached_note = f"\nAttached document(s): {', '.join(target_files)}" if target_files else ""
-    resp = verifier_llm.invoke(
+    resp = _invoke_with_fallback(
+        verifier_llm,
+        _fallback_verifier_llm,
         [
             SystemMessage(content=grader_prompt),
             HumanMessage(content=f"User question: {question}{attached_note}\nSearch query used: {query}\n\n{context_text}"),
@@ -587,7 +700,9 @@ def generate_rag_node(state: AgentState):
     if feedback:
         user_msg += f"\n\nRefinement feedback from verifier (fix this strictly from context): {feedback}"
 
-    resp = grader_llm.invoke(
+    resp = _invoke_with_fallback(
+        grader_llm,
+        _fallback_grader_llm,
         [SystemMessage(content=sys_msg), HumanMessage(content=user_msg)],
         config={"tags": ["internal_rag"]},
     )
@@ -611,7 +726,9 @@ def grade_answer_node(state: AgentState):
         'Respond ONLY with valid JSON: {"grounded": true or false, "answers_question": true or false, "feedback": "short reason if false"}'
     )
     attached_note = f"\nAttached document(s): {', '.join(target_files)}" if target_files else ""
-    resp = verifier_llm.invoke(
+    resp = _invoke_with_fallback(
+        verifier_llm,
+        _fallback_verifier_llm,
         [
             SystemMessage(content=sys_msg),
             HumanMessage(content=f"Question: {question}{attached_note}\n\nRetrieved chunks:\n{context_text}\n\nDraft answer:\n{draft}"),

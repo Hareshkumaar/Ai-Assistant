@@ -620,6 +620,48 @@ class WholeAppUnitTests(unittest.TestCase):
             self.assertTrue(out_msg.tool_calls)
             self.assertEqual(out_msg.tool_calls[0]["name"], "search_uploaded_docs")
 
+    def test_gemini_fallback_on_groq_token_limit_and_history_trimming(self) -> None:
+        """Verify 413/429 rate/token limit shifts to Gemini and old ToolMessages are trimmed."""
+        # 1. History trimming keeps recent turns valid and truncates huge old ToolMessages
+        old_big_tool = ToolMessage(content="X" * 3000, tool_call_id="tc_old", name="search_uploaded_docs")
+        msgs = [
+            HumanMessage(content="turn 1"),
+            AIMessage(content="", tool_calls=[{"name": "search_uploaded_docs", "args": {"query": "q"}, "id": "tc_old", "type": "tool_call"}]),
+            old_big_tool,
+            AIMessage(content="Summary of turn 1."),
+            HumanMessage(content="how many mcqs are there"),
+        ]
+        trimmed = agent_mod._trim_history_for_llm(msgs, max_messages=12, max_tool_chars=200)
+        self.assertEqual(len(trimmed), 5)
+        self.assertLess(len(trimmed[2].content), 300)
+        self.assertIn("truncated previous tool output", trimmed[2].content)
+
+        # 2. Primary 413 TPM overflow shifts cleanly to Gemini fallback in agent_node
+        primary_mock = MagicMock()
+        primary_mock.invoke.side_effect = RuntimeError(
+            "Error code: 413 - Request too large for model on tokens per minute (TPM): Limit 8000, Requested 8974"
+        )
+        gemini_mock = MagicMock()
+        gemini_mock.invoke.return_value = AIMessage(content="There are 100 MCQs in the file.")
+
+        st = agent_mod._build_initial_state("how many mcqs are there")
+        with (
+            patch.object(agent_mod, "llm_with_tools", primary_mock),
+            patch.object(agent_mod, "_fallback_llm_with_tools", gemini_mock),
+        ):
+            res = agent_mod.agent_node(st, {"configurable": {"user_id": "u_fallback"}})
+
+        self.assertEqual(res["messages"][0].content, "There are 100 MCQs in the file.")
+        self.assertEqual(gemini_mock.invoke.call_count, 1)
+
+        # 3. GEMINI_API_KEY resolves OpenAI-compatible Gemini endpoint cleanly
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIza-test-key-123", "GEMINI_MODEL": "gemini-2.5-flash"}, clear=False):
+            g_params = agent_mod._resolve_gemini_fallback_params()
+        self.assertIsNotNone(g_params)
+        self.assertEqual(g_params[0], "AIza-test-key-123")
+        self.assertIn("generativelanguage.googleapis.com", g_params[1])
+        self.assertEqual(g_params[2], "gemini-2.5-flash")
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")
