@@ -74,10 +74,10 @@
         </div>
       </section>
 
-      <!-- Showcase Bento Row: Full-width Chat Preview + Voice Orb + Capabilities -->
-      <section class="grid grid-cols-2 lg:grid-cols-12 gap-2.5 sm:gap-4 items-stretch">
+      <!-- Showcase Bento Row: Workspace Preview + Voice Card -->
+      <section class="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 items-stretch max-w-4xl w-full lg:mx-auto">
         <!-- Card 1: Live Chatbot Preview (directly echoes /chat UI!) -->
-        <div class="col-span-2 lg:col-span-5 bg-[#1c1c1c] border border-white/[0.08] rounded-[20px] sm:rounded-[24px] p-3 sm:p-5 flex flex-col justify-between gap-2 sm:gap-4 shadow-xl">
+        <div class="lg:col-span-7 bg-[#1c1c1c] border border-white/[0.08] rounded-[20px] sm:rounded-[24px] p-3.5 sm:p-5 flex flex-col justify-between gap-2.5 sm:gap-4 shadow-xl">
           <div class="flex items-center justify-between">
             <span class="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-medium text-[#9b9b9b]">
               <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
@@ -120,9 +120,9 @@
           </div>
         </div>
 
-        <!-- Card 2: Signature Orange Hands-Free Voice Card -->
+        <!-- Card 2: Hands-Free Voice Card -->
         <a href="/api/auth/guest"
-          class="col-span-1 lg:col-span-4 bg-[#059669] hover:bg-[#10b981] rounded-[22px] sm:rounded-[24px] p-3.5 sm:p-5 text-white shadow-xl flex flex-col justify-between transition group">
+          class="lg:col-span-5 bg-[#059669] hover:bg-[#10b981] rounded-[22px] sm:rounded-[24px] p-4 sm:p-5 text-white shadow-xl flex flex-col justify-between gap-3 transition group">
           <div class="flex items-center justify-between">
             <span class="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-white/80">Voice Mode</span>
             <span class="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white text-[#059669] flex items-center justify-center shrink-0">
@@ -132,50 +132,24 @@
             </span>
           </div>
 
-          <div class="my-2 sm:my-4 flex items-center gap-2.5 sm:gap-3.5">
-            <div class="w-9 h-9 sm:w-12 sm:h-12 rounded-full bg-white/20 border border-white/40 flex items-center justify-center shrink-0">
+          <div class="my-1 sm:my-4 flex items-center gap-3 sm:gap-3.5">
+            <div class="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-white/20 border border-white/40 flex items-center justify-center shrink-0">
               <svg class="w-4 h-4 sm:w-5 sm:h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                 <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
                 <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
               </svg>
             </div>
             <div class="min-w-0">
-              <div class="text-sm sm:text-lg font-bold leading-tight">Live Voice Talk</div>
-              <div class="text-[10.5px] sm:text-xs text-white/85 leading-snug">Barge-in &amp; instant spoken replies</div>
+              <div class="text-base sm:text-lg font-bold leading-tight">Live Voice Talk</div>
+              <div class="text-xs text-white/85 leading-snug">Barge-in &amp; instant spoken replies</div>
             </div>
           </div>
 
-          <div class="text-[11px] sm:text-xs font-semibold text-white/95 flex items-center gap-1">
+          <div class="text-xs font-semibold text-white/95 flex items-center gap-1">
             <span>Start voice preview</span>
             <span aria-hidden="true">&rarr;</span>
           </div>
         </a>
-
-        <!-- Card 3: Periwinkle + White Stacked Bento Column -->
-        <div class="col-span-1 lg:col-span-3 flex flex-col gap-2.5 sm:gap-3.5">
-          <!-- Periwinkle Tile -->
-          <div class="flex-1 bg-[#a5b4fc] rounded-[22px] sm:rounded-[24px] p-3.5 sm:p-4 text-[#111827] flex flex-col justify-between shadow-xl">
-            <div class="text-[10.5px] sm:text-xs font-semibold uppercase tracking-wider text-[#1e293b]/75">Web &amp; Docs</div>
-            <div class="mt-1 sm:mt-2">
-              <div class="text-[13px] sm:text-base font-bold leading-snug">Tavily Web &amp; Verified PDFs</div>
-              <div class="hidden sm:block text-[11px] text-[#1e293b]/85 mt-1">Zero hallucination checks before answering.</div>
-            </div>
-          </div>
-
-          <!-- White Privacy & Gmail Tile -->
-          <div class="bg-white rounded-[22px] sm:rounded-[24px] p-3 sm:p-4 text-[#111827] flex items-center justify-between gap-2 shadow-xl">
-            <div class="min-w-0">
-              <div class="text-xs sm:text-sm font-bold leading-tight">Gmail &amp; History</div>
-              <div class="text-[10.5px] sm:text-[11px] text-[#6b7280] leading-tight">Per-user encrypted</div>
-            </div>
-            <span class="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#161616] text-white flex items-center justify-center shrink-0">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                <rect x="3" y="11" width="18" height="11" rx="2"/>
-                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-              </svg>
-            </span>
-          </div>
-        </div>
       </section>
 
       <!-- Mobile Bottom CTAs -->
