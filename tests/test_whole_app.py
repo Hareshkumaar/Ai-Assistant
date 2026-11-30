@@ -732,6 +732,21 @@ class WholeAppUnitTests(unittest.TestCase):
         self.assertEqual(fast_res.content, "Fast reply")
         self.assertEqual(sent_bodies[0]["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0)
 
+        # 8. 503 high demand on one free Gemini model rotates cleanly to the next free Gemini model
+        from urllib.error import HTTPError as UrlHTTPError
+        calls_503 = []
+        def _fake_503_then_ok(req, timeout=25):
+            calls_503.append(req.full_url)
+            if len(calls_503) == 1:
+                raise UrlHTTPError(req.full_url, 503, "Service Unavailable", {}, io.BytesIO(b'{"error":{"code":503,"status":"UNAVAILABLE"}}'))
+            return _FakeResp()
+        with patch.object(agent_mod, "_CACHED_GEMINI_MODEL", "gemini-flash-latest"), patch.object(agent_mod, "urlopen", side_effect=_fake_503_then_ok):
+            res_503 = agent_mod._invoke_gemini_native_rest("AIza-k", "gemini-2.5-flash-lite", [HumanMessage(content="hi")])
+        self.assertEqual(res_503.content, "Fast reply")
+        self.assertEqual(len(calls_503), 2)
+        self.assertIn("gemini-flash-latest", calls_503[0])
+        self.assertIn("gemini-2.5-flash-lite", calls_503[1])
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")

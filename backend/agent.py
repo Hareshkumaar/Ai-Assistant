@@ -276,10 +276,13 @@ def _is_quota_or_size_error(exc: Exception) -> bool:
 
 
 _GEMINI_ALT_MODELS = (
-    "gemini-2.5-flash",
-    "gemini-flash-latest",
     "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
     "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-2.5-pro",
 )
 _NON_TEXT_GEMINI_TAGS = (
     "-tts",
@@ -396,6 +399,7 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
 
     def _try_sequence(seq: list[str]) -> Optional[AIMessage]:
         nonlocal last_err
+        global _CACHED_GEMINI_MODEL
         for model_name in seq:
             if model_name in tried:
                 continue
@@ -410,8 +414,12 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
                     except HTTPError as plain_exc:
                         err_body = plain_exc.read().decode("utf-8", errors="replace")[:220]
                         exc = plain_exc
+                if model_name == _CACHED_GEMINI_MODEL:
+                    _CACHED_GEMINI_MODEL = None
                 last_err = RuntimeError(f"Gemini REST {exc.code} ({model_name}): {err_body}")
-                if exc.code == 404 or (exc.code == 400 and "not supported" in err_body.lower()):
+                if exc.code in (404, 429, 500, 502, 503, 504) or (
+                    exc.code == 400 and "not supported" in err_body.lower()
+                ):
                     continue
                 raise last_err from exc
         return None
@@ -427,6 +435,14 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
     raise last_err or RuntimeError(f"Gemini models unavailable ({', '.join(sorted(tried))})")
 
 
+def _is_retryable_fallback_error(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status in (400, 404, 429, 500, 502, 503, 504):
+        return True
+    low = str(exc).lower()
+    return any(m in low for m in ("404", "429", "500", "502", "503", "504", "unavailable", "high demand", "quota"))
+
+
 def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], config: Optional[dict] = None):
     global _PREFER_NATIVE_GEMINI
 
@@ -436,7 +452,9 @@ def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], 
     try:
         return _call(primary)
     except Exception as exc:
-        if fallback is not None and (_is_quota_or_size_error(exc) or _is_not_found_error(exc)):
+        if fallback is not None and (
+            _is_quota_or_size_error(exc) or _is_not_found_error(exc) or _is_retryable_fallback_error(exc)
+        ):
             print(f"[llm] Primary error ({type(exc).__name__}) -> falling back to Gemini", flush=True)
             if _PREFER_NATIVE_GEMINI and _gemini_params:
                 g_key, _, first_model = _gemini_params
@@ -444,12 +462,13 @@ def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], 
             try:
                 return _call(fallback)
             except Exception as fb_exc:
-                if _gemini_params and (_is_not_found_error(fb_exc) or getattr(fb_exc, "status_code", None) == 400):
-                    _PREFER_NATIVE_GEMINI = True
+                if _gemini_params and _is_retryable_fallback_error(fb_exc):
+                    if _is_not_found_error(fb_exc) or getattr(fb_exc, "status_code", None) == 400:
+                        _PREFER_NATIVE_GEMINI = True
                     g_key, _, first_model = _gemini_params
                     return _invoke_gemini_native_rest(g_key, first_model, msgs)
                 raise
-        if _is_not_found_error(exc) and _base_url and "generativelanguage.googleapis.com" in _base_url:
+        if _is_retryable_fallback_error(exc) and _base_url and "generativelanguage.googleapis.com" in _base_url:
             return _invoke_gemini_native_rest(_api_key, _model, msgs)
         raise
 
