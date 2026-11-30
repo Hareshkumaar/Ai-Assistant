@@ -704,6 +704,19 @@ class WholeAppUnitTests(unittest.TestCase):
         cleaned_hist = agent_mod._trim_history_for_llm(orphan_msgs)
         self.assertEqual([m.content for m in cleaned_hist], ["prev", "hh"])
 
+        # 6. Model discovery filters out TTS/image/embedding models and prioritizes text Flash models
+        filtered = agent_mod._filter_text_gemini_models(
+            {
+                "models": [
+                    {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-2.5-flash-image", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            }
+        )
+        self.assertEqual(filtered, ["gemini-flash-latest", "gemini-2.5-pro"])
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")

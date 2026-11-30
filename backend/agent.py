@@ -274,11 +274,52 @@ def _is_quota_or_size_error(exc: Exception) -> bool:
     )
 
 
-_GEMINI_ALT_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite")
+_GEMINI_ALT_MODELS = (
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+)
+_NON_TEXT_GEMINI_TAGS = (
+    "-tts",
+    "-image",
+    "imagen",
+    "veo",
+    "embedding",
+    "audio",
+    "robotics",
+    "computer-use",
+    "native-audio",
+    "live",
+    "aqa",
+    "bisect",
+)
+_CACHED_GEMINI_MODEL: Optional[str] = None
 
 
 def _is_not_found_error(exc: Exception) -> bool:
     return getattr(exc, "status_code", None) == 404 or "404" in str(exc)
+
+
+def _filter_text_gemini_models(models_payload: dict[str, Any]) -> list[str]:
+    stable_flash: list[str] = []
+    other_flash: list[str] = []
+    other_text: list[str] = []
+    for item in models_payload.get("models") or []:
+        methods = item.get("supportedGenerationMethods") or []
+        name = _clean_gemini_model(item.get("name"))
+        low = name.lower()
+        if "generateContent" not in methods or "gemini" not in low:
+            continue
+        if any(tag in low for tag in _NON_TEXT_GEMINI_TAGS):
+            continue
+        if "flash" in low and "preview" not in low and "exp" not in low and "lite" not in low:
+            stable_flash.append(name)
+        elif "flash" in low:
+            other_flash.append(name)
+        else:
+            other_text.append(name)
+    return (stable_flash + other_flash + other_text)[:8]
 
 
 def _list_live_gemini_models(api_key: str) -> list[str]:
@@ -290,23 +331,15 @@ def _list_live_gemini_models(api_key: str) -> list[str]:
         )
         with urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        flash_models: list[str] = []
-        other_models: list[str] = []
-        for item in data.get("models") or []:
-            methods = item.get("supportedGenerationMethods") or []
-            name = _clean_gemini_model(item.get("name"))
-            if "generateContent" in methods and "gemini" in name.lower():
-                if "flash" in name.lower():
-                    flash_models.append(name)
-                else:
-                    other_models.append(name)
-        return (flash_models + other_models)[:4]
+        return _filter_text_gemini_models(data)
     except Exception:
         return []
 
 
 def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMessage]) -> AIMessage:
     """Direct native Gemini REST generateContent call used if OpenAI-compat endpoint returns 404."""
+    global _CACHED_GEMINI_MODEL
+
     sys_parts: list[str] = []
     contents: list[dict[str, Any]] = []
     for m in msgs:
@@ -315,10 +348,12 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
             continue
         if isinstance(m, SystemMessage):
             sys_parts.append(text)
-        elif isinstance(m, AIMessage):
-            contents.append({"role": "model", "parts": [{"text": text}]})
+            continue
+        role = "model" if isinstance(m, AIMessage) else "user"
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"].append({"text": text})
         else:
-            contents.append({"role": "user", "parts": [{"text": text}]})
+            contents.append({"role": role, "parts": [{"text": text}]})
     if not contents:
         contents = [{"role": "user", "parts": [{"text": "Hello"}]}]
 
@@ -327,11 +362,16 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
         payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
     body = json.dumps(payload).encode("utf-8")
 
-    candidates = [model_hint] + [m for m in _GEMINI_ALT_MODELS if m != model_hint]
+    candidates: list[str] = []
+    for cand in (_CACHED_GEMINI_MODEL, model_hint, *_GEMINI_ALT_MODELS):
+        if cand and cand not in candidates and not any(t in cand.lower() for t in _NON_TEXT_GEMINI_TAGS):
+            candidates.append(cand)
+
     last_err: Optional[Exception] = None
     tried: set[str] = set()
 
     def _post_model(model_name: str) -> AIMessage:
+        global _CACHED_GEMINI_MODEL
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         req = Request(
             url,
@@ -344,27 +384,32 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
         cands = data.get("candidates") or []
         parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
         out_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        _CACHED_GEMINI_MODEL = model_name
         return AIMessage(content=out_text)
 
-    for cand in candidates:
-        tried.add(cand)
-        try:
-            return _post_model(cand)
-        except HTTPError as exc:
-            last_err = RuntimeError(f"Gemini REST {exc.code} ({cand}): {exc.read().decode('utf-8', errors='replace')[:180]}")
-            if exc.code != 404:
+    def _try_sequence(seq: list[str]) -> Optional[AIMessage]:
+        nonlocal last_err
+        for model_name in seq:
+            if model_name in tried:
+                continue
+            tried.add(model_name)
+            try:
+                return _post_model(model_name)
+            except HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")[:220]
+                last_err = RuntimeError(f"Gemini REST {exc.code} ({model_name}): {err_body}")
+                if exc.code == 404 or (exc.code == 400 and "not supported" in err_body.lower()):
+                    continue
                 raise last_err from exc
+        return None
 
-    for discovered in _list_live_gemini_models(api_key):
-        if discovered in tried:
-            continue
-        tried.add(discovered)
-        try:
-            return _post_model(discovered)
-        except HTTPError as exc:
-            last_err = RuntimeError(f"Gemini REST {exc.code} ({discovered}): {exc.read().decode('utf-8', errors='replace')[:180]}")
-            if exc.code != 404:
-                raise last_err from exc
+    res = _try_sequence(candidates)
+    if res is not None:
+        return res
+
+    res = _try_sequence(_list_live_gemini_models(api_key))
+    if res is not None:
+        return res
 
     raise last_err or RuntimeError(f"Gemini models unavailable ({', '.join(sorted(tried))})")
 
