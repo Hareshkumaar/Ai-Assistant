@@ -404,11 +404,13 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
             if model_name in tried:
                 continue
             tried.add(model_name)
+            use_thinking = "2.5" in model_name or "gemini-3" in model_name.lower()
+            req_body = body if use_thinking else plain_body
             try:
-                return _post_model(model_name, body)
+                return _post_model(model_name, req_body)
             except HTTPError as exc:
                 err_body = exc.read().decode("utf-8", errors="replace")[:220]
-                if exc.code == 400 and "thinking" in err_body.lower():
+                if exc.code == 400 and use_thinking:
                     try:
                         return _post_model(model_name, plain_body)
                     except HTTPError as plain_exc:
@@ -418,7 +420,7 @@ def _invoke_gemini_native_rest(api_key: str, model_hint: str, msgs: list[BaseMes
                     _CACHED_GEMINI_MODEL = None
                 last_err = RuntimeError(f"Gemini REST {exc.code} ({model_name}): {err_body}")
                 if exc.code in (404, 429, 500, 502, 503, 504) or (
-                    exc.code == 400 and "not supported" in err_body.lower()
+                    exc.code == 400 and "api key" not in err_body.lower()
                 ):
                     continue
                 raise last_err from exc

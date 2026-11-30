@@ -747,6 +747,16 @@ class WholeAppUnitTests(unittest.TestCase):
         self.assertIn("gemini-flash-latest", calls_503[0])
         self.assertIn("gemini-2.5-flash-lite", calls_503[1])
 
+        # 9. Models like gemini-flash-lite-latest omit thinkingConfig cleanly (avoiding 400 INVALID_ARGUMENT)
+        alias_bodies = []
+        def _fake_alias(req, timeout=25):
+            alias_bodies.append(json.loads(req.data.decode()))
+            return _FakeResp()
+        with patch.object(agent_mod, "_CACHED_GEMINI_MODEL", "gemini-flash-lite-latest"), patch.object(agent_mod, "urlopen", side_effect=_fake_alias):
+            res_alias = agent_mod._invoke_gemini_native_rest("AIza-k", "gemini-flash-lite-latest", [HumanMessage(content="hi")])
+        self.assertEqual(res_alias.content, "Fast reply")
+        self.assertNotIn("generationConfig", alias_bodies[0])
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")
