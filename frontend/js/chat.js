@@ -69,19 +69,8 @@
   const headerTitle = document.getElementById("header-title");
   const searchBoxWrap = document.getElementById("search-box-wrap");
   const threadSearchInput = document.getElementById("thread-search-input");
-  const guestPill = document.getElementById("guest-pill");
-  const guestRemainingText = document.getElementById("guest-remaining-text");
   const guestLimitModal = document.getElementById("guest-limit-modal");
   const closeGuestModalBtn = document.getElementById("close-guest-modal-btn");
-
-  function updateGuestUi() {
-    if (!isGuestUser) return;
-    const left = Math.max(0, guestLimit - guestUsed);
-    if (guestPill && guestRemainingText) {
-      guestPill.classList.remove("hidden");
-      guestRemainingText.textContent = `Guest • ${left} left`;
-    }
-  }
 
   function showGuestLimitModal() {
     stopVoiceMode();
@@ -580,25 +569,25 @@
 
         if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
           const filesWrap = document.createElement("div");
-          filesWrap.className = "flex flex-wrap justify-end gap-2 max-w-[78%]";
+          filesWrap.className = "flex flex-wrap justify-end gap-2 max-w-[90%] sm:max-w-[78%]";
           for (const fname of msg.attachments) {
             const ext = (fname.split(".").pop() || "DOC").toUpperCase().slice(0, 4);
             const card = document.createElement("div");
             card.className = "flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-[#1c1c1c] border border-white/10 text-xs text-[#ececec]";
-            card.innerHTML = `<span class="px-1.5 py-0.5 rounded-md bg-[#fb3c00] text-white text-[10px] font-bold tracking-wide">${escapeHtml(ext)}</span><span class="max-w-[200px] truncate font-medium">${escapeHtml(fname)}</span>`;
+            card.innerHTML = `<span class="px-1.5 py-0.5 rounded-md bg-[#059669] text-white text-[10px] font-bold tracking-wide">${escapeHtml(ext)}</span><span class="max-w-[200px] truncate font-medium">${escapeHtml(fname)}</span>`;
             filesWrap.appendChild(card);
           }
           row.appendChild(filesWrap);
         }
 
         const bubble = document.createElement("div");
-        bubble.className = "bg-[#96adf8] text-[#111827] font-medium px-4 py-2.5 rounded-[22px] max-w-[78%] text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-sm";
+        bubble.className = "bg-[#a5b4fc] text-[#111827] font-medium px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-[20px] sm:rounded-[22px] max-w-[88%] sm:max-w-[78%] text-[14.5px] sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-sm";
         bubble.textContent = msg.content;
         row.appendChild(bubble);
         messagesContainer.appendChild(row);
       } else {
         const block = document.createElement("div");
-        block.className = "bg-[#1c1c1c] border border-white/[0.07] rounded-[22px] px-5 py-4 shadow-sm";
+        block.className = "bg-[#1c1c1c] border border-white/[0.07] rounded-[18px] sm:rounded-[22px] px-3.5 sm:px-5 py-3 sm:py-4 shadow-sm overflow-hidden";
         const wrap = document.createElement("div");
         wrap.className = "assistant-prose";
         wrap.innerHTML = renderMarkdown(msg.content);
@@ -633,7 +622,6 @@
       document.getElementById("user-avatar").textContent = "G";
       document.querySelectorAll(".user-only-suggestion").forEach((el) => el.classList.add("hidden"));
       document.querySelectorAll(".guest-only-suggestion").forEach((el) => el.classList.remove("hidden"));
-      updateGuestUi();
       if (guestUsed >= guestLimit) {
         showGuestLimitModal();
       }
@@ -719,7 +707,7 @@
         loadGoogleIntegration();
       };
     } else {
-      dot.className = "w-2 h-2 rounded-full bg-[#fb3c00]";
+      dot.className = "w-2 h-2 rounded-full bg-white/45";
       text.textContent = "Connect Google";
       btn.href = "/api/integrations/google/connect";
       btn.title = "Connect your own Google Calendar & Gmail";
@@ -836,9 +824,9 @@
     renderMessages();
 
     const streamBlock = document.createElement("div");
-    streamBlock.className = "bg-[#1c1c1c] border border-white/[0.07] rounded-[22px] px-5 py-4 shadow-sm";
+    streamBlock.className = "bg-[#1c1c1c] border border-white/[0.07] rounded-[18px] sm:rounded-[22px] px-3.5 sm:px-5 py-3 sm:py-4 shadow-sm overflow-hidden";
     const toolBadge = document.createElement("div");
-    toolBadge.className = "hidden text-xs text-[#96adf8] font-medium mb-2 flex items-center gap-1.5";
+    toolBadge.className = "hidden text-xs text-[#a5b4fc] font-medium mb-2 flex items-center gap-1.5";
     const proseNode = document.createElement("div");
     proseNode.className = "assistant-prose";
     proseNode.innerHTML = '<span class="stream-cursor"></span>';
@@ -948,7 +936,6 @@
             if (isGuestUser && typeof evt.guest_used === "number") {
               guestUsed = evt.guest_used;
               guestLimit = evt.guest_limit || guestLimit;
-              updateGuestUi();
             }
             if (!streamedText && evt.reply) {
               streamedText = evt.reply;

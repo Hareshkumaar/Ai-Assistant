@@ -51,7 +51,7 @@
       document.querySelectorAll(".mode-pill").forEach((p) => {
         p.className = "mode-pill px-4 py-1.5 rounded-full text-xs font-medium bg-[#242424] text-[#d4d4d4] hover:bg-[#303030] transition";
       });
-      pill.className = "mode-pill px-4 py-1.5 rounded-full text-xs font-semibold bg-[#facc15] text-black transition";
+      pill.className = "mode-pill px-4 py-1.5 rounded-full text-xs font-semibold bg-[#a5b4fc] text-[#111827] transition";
       if (modeInput) modeInput.value = pill.dataset.mode || "voice_chat";
     });
   });

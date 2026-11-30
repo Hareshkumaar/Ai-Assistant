@@ -7,7 +7,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
-<body class="h-screen bg-[#161616] text-[#ececec] flex overflow-hidden">
+<body class="h-[100dvh] bg-[#161616] text-[#ececec] flex overflow-hidden">
   <!-- Mobile sidebar backdrop -->
   <div id="sidebar-backdrop" class="fixed inset-0 bg-black/70 z-30 hidden md:hidden"></div>
 
@@ -17,7 +17,7 @@
       <!-- Top Brand Row matching Landing & Auth -->
       <div class="flex items-center justify-between px-1.5 py-1 mb-3.5">
         <a href="/" class="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight text-white">
-          <span class="w-8 h-8 rounded-full bg-[#fb3c00] flex items-center justify-center text-white shadow-sm shrink-0">
+          <span class="w-8 h-8 rounded-full bg-[#059669] flex items-center justify-center text-white shadow-sm shrink-0">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
               <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
               <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
@@ -71,7 +71,7 @@
         <a id="google-connect-btn" href="/api/integrations/google/connect"
           class="w-full py-2.5 px-3.5 rounded-2xl bg-[#1b1b1b] hover:bg-[#242424] border border-white/[0.08] text-xs font-medium text-[#ececec] flex items-center justify-between transition">
           <span class="flex items-center gap-2">
-            <span id="google-connect-dot" class="w-2 h-2 rounded-full bg-[#fb3c00]"></span>
+            <span id="google-connect-dot" class="w-2 h-2 rounded-full bg-white/45"></span>
             <span id="google-connect-text">Connect Google</span>
           </span>
           <span class="text-[10px] text-[#8e8e8e]">Calendar &amp; Mail</span>
@@ -79,7 +79,7 @@
       </div>
       <div class="flex items-center justify-between px-3 py-2 rounded-2xl bg-[#1b1b1b] border border-white/[0.08]">
         <div class="flex items-center gap-2.5 min-w-0">
-          <div id="user-avatar" class="w-8 h-8 rounded-full bg-[#fb3c00] text-white text-xs font-bold flex items-center justify-center shrink-0">
+          <div id="user-avatar" class="w-8 h-8 rounded-full bg-[#059669] text-white text-xs font-bold flex items-center justify-center shrink-0">
             U
           </div>
           <div class="min-w-0">
@@ -115,33 +115,29 @@
         </div>
       </div>
       <div class="flex items-center gap-2">
-        <div id="guest-pill" class="hidden text-xs text-[#ececec] bg-[#202020] border border-white/10 px-3 py-1 rounded-full flex items-center gap-2">
-          <span id="guest-remaining-text">Guest • 6 left</span>
-          <a href="/login" class="px-2 py-0.5 rounded-full bg-white text-black font-semibold hover:bg-[#e5e5e5] transition">Sign in</a>
-        </div>
-        <div id="voice-status" class="hidden text-xs text-[#111827] font-medium bg-[#96adf8] px-3 py-1 rounded-full shadow-sm"></div>
+        <div id="voice-status" class="hidden text-xs text-[#111827] font-medium bg-[#a5b4fc] px-3 py-1 rounded-full shadow-sm"></div>
       </div>
     </header>
 
     <!-- Empty Home View -->
-    <main id="empty-view" class="flex-1 flex flex-col items-center justify-between px-4 sm:px-6 pb-6 overflow-y-auto">
-      <div class="w-full max-w-[760px] my-auto pt-8">
-        <h1 id="home-greeting" class="text-[30px] sm:text-[36px] font-bold text-white text-center tracking-tight mb-7">
+    <main id="empty-view" class="flex-1 flex flex-col items-center justify-between px-3.5 sm:px-6 pb-3 sm:pb-6 overflow-y-auto">
+      <div class="w-full max-w-[760px] my-auto pt-3 sm:pt-8">
+        <h1 id="home-greeting" class="text-[26px] sm:text-[36px] font-bold text-white text-center tracking-tight mb-4 sm:mb-7">
           Good to see you.
         </h1>
 
         <div id="home-composer-slot"></div>
 
-        <!-- Bento Quick-Action Grid matching Landing Cards -->
-        <div id="user-suggestions" class="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <!-- Bento Quick-Action Grid matching Landing Cards (2-col compact on mobile too) -->
+        <div id="user-suggestions" class="mt-4 sm:mt-6 grid grid-cols-2 gap-2.5 sm:gap-3">
           <button data-prompt="What are the top AI and tech news headlines today?"
-            class="suggestion-btn user-only-suggestion bg-[#fb3c00] hover:bg-[#ff4b12] rounded-[22px] p-4 text-left text-white shadow-lg transition flex items-start justify-between gap-3">
+            class="suggestion-btn user-only-suggestion bg-[#059669] hover:bg-[#10b981] rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 text-left text-white shadow-lg transition flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3">
             <div>
-              <div class="text-xs font-semibold uppercase tracking-wider text-white/80 mb-1">Web Search</div>
-              <div class="text-sm font-semibold leading-snug">Explore today’s live headlines</div>
+              <div class="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-white/80 mb-0.5 sm:mb-1">Web Search</div>
+              <div class="text-xs sm:text-sm font-semibold leading-snug">Explore today’s live headlines</div>
             </div>
-            <span class="w-7 h-7 rounded-full bg-white text-[#fb3c00] flex items-center justify-center shrink-0 mt-0.5">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <span class="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white text-[#059669] flex items-center justify-center shrink-0 self-end sm:self-auto sm:mt-0.5">
+              <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
                 <line x1="7" y1="17" x2="17" y2="7"/>
                 <polyline points="7 7 17 7 17 17"/>
               </svg>
@@ -149,13 +145,13 @@
           </button>
 
           <button data-prompt="Teach me something fascinating in 60 seconds."
-            class="suggestion-btn bg-[#96adf8] hover:bg-[#a8bcfa] rounded-[22px] p-4 text-left text-[#111827] shadow-lg transition flex items-start justify-between gap-3">
+            class="suggestion-btn bg-[#a5b4fc] hover:bg-[#bac7fe] rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 text-left text-[#111827] shadow-lg transition flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3">
             <div>
-              <div class="text-xs font-semibold uppercase tracking-wider text-[#1e293b]/75 mb-1">Quick Knowledge</div>
-              <div class="text-sm font-bold leading-snug">Teach me something in 60 seconds</div>
+              <div class="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-[#1e293b]/75 mb-0.5 sm:mb-1">Quick Knowledge</div>
+              <div class="text-xs sm:text-sm font-bold leading-snug">Learn something in 60s</div>
             </div>
-            <span class="w-7 h-7 rounded-full bg-[#111827] text-white flex items-center justify-center shrink-0 mt-0.5">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <span class="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#111827] text-white flex items-center justify-center shrink-0 self-end sm:self-auto sm:mt-0.5">
+              <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
                 <line x1="7" y1="17" x2="17" y2="7"/>
                 <polyline points="7 7 17 7 17 17"/>
               </svg>
@@ -163,13 +159,13 @@
           </button>
 
           <button data-prompt="Summarize my most recent emails."
-            class="suggestion-btn user-only-suggestion bg-[#202020] hover:bg-[#282828] border border-white/[0.08] rounded-[22px] p-4 text-left text-white shadow-lg transition flex items-start justify-between gap-3">
+            class="suggestion-btn user-only-suggestion bg-[#202020] hover:bg-[#282828] border border-white/[0.08] rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 text-left text-white shadow-lg transition flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3">
             <div>
-              <div class="text-xs font-semibold uppercase tracking-wider text-[#8e8e8e] mb-1">Email Helper</div>
-              <div class="text-sm font-semibold leading-snug">Summarize my recent emails</div>
+              <div class="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-[#8e8e8e] mb-0.5 sm:mb-1">Email Helper</div>
+              <div class="text-xs sm:text-sm font-semibold leading-snug">Summarize recent emails</div>
             </div>
-            <span class="w-7 h-7 rounded-full bg-[#2e2e2e] text-white flex items-center justify-center shrink-0 mt-0.5">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <span class="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#2e2e2e] text-white flex items-center justify-center shrink-0 self-end sm:self-auto sm:mt-0.5">
+              <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
                 <line x1="7" y1="17" x2="17" y2="7"/>
                 <polyline points="7 7 17 7 17 17"/>
               </svg>
@@ -177,13 +173,13 @@
           </button>
 
           <button data-prompt="What events are on my calendar for the next 7 days?"
-            class="suggestion-btn user-only-suggestion bg-white hover:bg-[#ececec] rounded-[22px] p-4 text-left text-[#111827] shadow-lg transition flex items-start justify-between gap-3">
+            class="suggestion-btn user-only-suggestion bg-white hover:bg-[#ececec] rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 text-left text-[#111827] shadow-lg transition flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3">
             <div>
-              <div class="text-xs font-semibold uppercase tracking-wider text-[#6b7280] mb-1">Daily Schedule</div>
-              <div class="text-sm font-bold leading-snug">Check upcoming calendar events</div>
+              <div class="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-[#6b7280] mb-0.5 sm:mb-1">Daily Schedule</div>
+              <div class="text-xs sm:text-sm font-bold leading-snug">Upcoming calendar events</div>
             </div>
-            <span class="w-7 h-7 rounded-full bg-black text-white flex items-center justify-center shrink-0 mt-0.5">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <span class="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-black text-white flex items-center justify-center shrink-0 self-end sm:self-auto sm:mt-0.5">
+              <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
                 <line x1="7" y1="17" x2="17" y2="7"/>
                 <polyline points="7 7 17 7 17 17"/>
               </svg>
@@ -191,13 +187,13 @@
           </button>
 
           <button data-prompt="Give me 3 creative ideas to stay productive today."
-            class="suggestion-btn guest-only-suggestion hidden bg-white hover:bg-[#ececec] rounded-[22px] p-4 text-left text-[#111827] shadow-lg transition flex items-start justify-between gap-3">
+            class="suggestion-btn guest-only-suggestion hidden bg-white hover:bg-[#ececec] rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 text-left text-[#111827] shadow-lg transition flex flex-col sm:flex-row sm:items-start justify-between gap-2 sm:gap-3">
             <div>
-              <div class="text-xs font-semibold uppercase tracking-wider text-[#6b7280] mb-1">Guest Preview</div>
-              <div class="text-sm font-bold leading-snug">Brainstorm 3 productivity ideas</div>
+              <div class="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-[#6b7280] mb-0.5 sm:mb-1">Guest Preview</div>
+              <div class="text-xs sm:text-sm font-bold leading-snug">Brainstorm 3 ideas</div>
             </div>
-            <span class="w-7 h-7 rounded-full bg-black text-white flex items-center justify-center shrink-0 mt-0.5">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <span class="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-black text-white flex items-center justify-center shrink-0 self-end sm:self-auto sm:mt-0.5">
+              <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
                 <line x1="7" y1="17" x2="17" y2="7"/>
                 <polyline points="7 7 17 7 17 17"/>
               </svg>
@@ -207,20 +203,20 @@
       </div>
 
       <!-- Bottom Voice Bento Banner matching Landing White/Orange/Periwinkle aesthetic -->
-      <div class="w-full max-w-[760px] mt-8 bg-[#1f1f1f] border border-white/[0.08] rounded-[24px] px-5 py-3.5 flex items-center justify-between gap-4 shadow-lg">
-        <div class="flex items-center gap-3.5 min-w-0">
-          <div class="w-9 h-9 rounded-full bg-[#fb3c00] text-white flex items-center justify-center shrink-0">
+      <div class="w-full max-w-[760px] mt-4 sm:mt-8 bg-[#1f1f1f] border border-white/[0.08] rounded-[20px] sm:rounded-[24px] px-3.5 sm:px-5 py-2.5 sm:py-3.5 flex items-center justify-between gap-3 sm:gap-4 shadow-lg shrink-0">
+        <div class="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+          <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#059669] text-white flex items-center justify-center shrink-0">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
               <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
             </svg>
           </div>
           <div class="min-w-0">
-            <div class="text-[13px] font-semibold text-white truncate">Continuous voice mode inside your chat bar</div>
-            <div class="text-xs text-[#9b9b9b] truncate">Upload PDFs with +, ask live web questions, or click the mic to talk hands-free.</div>
+            <div class="text-xs sm:text-[13px] font-semibold text-white truncate">Continuous voice mode</div>
+            <div class="text-[11px] sm:text-xs text-[#9b9b9b] truncate">Upload PDFs with +, or tap mic to talk.</div>
           </div>
         </div>
-        <span class="px-3.5 py-1.5 rounded-full bg-[#96adf8] text-[#111827] text-xs font-bold shrink-0">
+        <span class="px-3 sm:px-3.5 py-1 sm:py-1.5 rounded-full bg-[#a5b4fc] text-[#111827] text-[11px] sm:text-xs font-bold shrink-0">
           Voice ready
         </span>
       </div>
@@ -266,7 +262,7 @@
         </button>
 
         <textarea id="chat-input" rows="1" placeholder="Ask anything"
-          class="flex-1 bg-transparent text-[15px] text-white placeholder-[#8e8e8e] resize-none focus:outline-none max-h-36 py-1 px-1 leading-6"></textarea>
+          class="flex-1 bg-transparent text-[16px] sm:text-[15px] text-white placeholder-[#8e8e8e] resize-none focus:outline-none max-h-36 py-1 px-1 leading-6"></textarea>
 
         <!-- Mic button: starts Voice Mode when idle, or toggles mute/unmute during Voice Mode -->
         <button type="button" id="mic-btn" title="Start voice conversation"
@@ -286,7 +282,7 @@
 
         <!-- Right signature Orange action button: wave (start voice) | arrow (send text) | X (exit voice mode) -->
         <button type="submit" id="send-btn" title="Voice / Send"
-          class="w-8 h-8 rounded-full bg-[#fb3c00] hover:bg-[#ff4e17] text-white flex items-center justify-center transition shrink-0 shadow-sm">
+          class="w-8 h-8 rounded-full bg-[#059669] hover:bg-[#10b981] text-white flex items-center justify-center transition shrink-0 shadow-sm">
           <svg id="send-icon-wave" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
             <line x1="4" y1="10" x2="4" y2="14"/>
             <line x1="8" y1="7" x2="8" y2="17"/>
@@ -307,10 +303,10 @@
     </div>
   </div>
 
-  <!-- Guest Limit Popup Modal (Circular Card) -->
+  <!-- Guest Limit Popup Modal (Circular Card, fits 320px+ mobile screens) -->
   <div id="guest-limit-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-4">
-    <div class="w-[360px] h-[360px] sm:w-[400px] sm:h-[400px] bg-[#1b1b1b] border border-white/15 rounded-full p-9 flex flex-col items-center justify-center text-center shadow-2xl">
-      <div class="w-10 h-10 rounded-full bg-[#fb3c00] text-white flex items-center justify-center mb-3 shrink-0">
+    <div class="w-[min(336px,90vw)] h-[min(336px,90vw)] sm:w-[400px] sm:h-[400px] bg-[#1b1b1b] border border-white/15 rounded-full p-6 sm:p-9 flex flex-col items-center justify-center text-center shadow-2xl">
+      <div class="w-10 h-10 rounded-full bg-[#059669] text-white flex items-center justify-center mb-3 shrink-0">
         <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
           <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
           <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
@@ -334,6 +330,6 @@
     </div>
   </div>
 
-  <script src="/static/js/chat.js?v=4"></script>
+  <script src="/static/js/chat.js?v=7"></script>
 </body>
 </html>
