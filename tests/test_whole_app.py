@@ -494,6 +494,29 @@ class WholeAppUnitTests(unittest.TestCase):
             hydrated_hits = rag_service.retrieve_user_chunks("user_alpha", "refund policy", top_k=2)
             self.assertTrue(any(h["filename"] == "policy.txt" for h in hydrated_hits))
 
+    def test_vercel_serverless_rag_mode_without_faiss_or_torch(self) -> None:
+        with patch.object(rag_service, "_vector_stack_available", return_value=False):
+            uploaded = rag_service.index_user_documents(
+                "user_vercel",
+                [
+                    ("handbook.txt", b"Employees get 25 days paid leave and 30 day hardware refund."),
+                    ("benefits.txt", b"Dental and health insurance starts day one."),
+                ],
+            )
+            self.assertEqual(len(uploaded), 2)
+            hits = rag_service.retrieve_user_chunks("user_vercel", "paid leave refund", top_k=2)
+            self.assertTrue(hits and hits[0]["filename"] == "handbook.txt")
+
+            # Clear /tmp cache -> hydrates cleanly from Firestore without FAISS
+            import shutil
+
+            shutil.rmtree(self.test_rag_root / "user_vercel", ignore_errors=True)
+            rag_service._USER_CACHE.clear()
+            rehydrated = rag_service.retrieve_user_chunks("user_vercel", "dental insurance", top_k=2)
+            self.assertTrue(rehydrated and rehydrated[0]["filename"] == "benefits.txt")
+            self.assertTrue(rag_service.delete_user_document("user_vercel", uploaded[0]["id"]))
+            self.assertEqual(len(rag_service.list_user_documents("user_vercel")), 1)
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")
