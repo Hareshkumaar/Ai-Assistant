@@ -72,7 +72,7 @@ def _hf_embed_texts(texts: list[str]) -> Optional[list[list[float]]]:
 
     for start in range(0, len(texts), 32):
         batch_texts = texts[start : start + 32]
-        body = json.dumps({"inputs": batch_texts, "options": {"wait_for_model": True}}).encode("utf-8")
+        body = json.dumps({"inputs": batch_texts}).encode("utf-8")
         raw_resp = None
         for attempt in range(2):
             req = Request(
@@ -92,8 +92,10 @@ def _hf_embed_texts(texts: list[str]) -> Optional[list[list[float]]]:
                 if exc.code in (503, 529) and attempt == 0:
                     time.sleep(1.5)
                     continue
+                print(f"[rag] HF Router HTTP {exc.code} for {_EMBEDDING_MODEL}", flush=True)
                 return None
-            except Exception:
+            except Exception as exc:
+                print(f"[rag] HF Router error: {type(exc).__name__}", flush=True)
                 return None
 
         if not isinstance(raw_resp, list) or len(raw_resp) != len(batch_texts):
@@ -552,8 +554,9 @@ def _lexical_rank_chunks(chunks: list[dict[str, Any]], query: str, top_k: int) -
 def _is_overview_query(query: str) -> bool:
     low = (query or "").lower()
     markers = (
-        "summar", "overview", "about this", "tell me about", "what is this",
-        "whats in", "what's in", "function", "functiolat", "requirement", "explain", "detail",
+        "summar", "overview", "about this", "about it", "tell me about", "what is this",
+        "what is it", "what's it", "whats it", "whats in", "what's in", "what is in",
+        "function", "functiolat", "requirement", "explain", "describe", "detail",
     )
     return any(m in low for m in markers)
 
@@ -642,18 +645,20 @@ def retrieve_user_chunks(
             return _blend_overview_chunks(results, candidate_chunks, query, top_k=k)
 
         if _get_hf_token():
-            chunk_vecs = index if (isinstance(index, list) and len(index) == len(chunks)) else None
-            if chunk_vecs is None:
-                chunk_vecs = _hf_embed_texts([c["text"] for c in chunks])
-                if chunk_vecs and len(chunk_vecs) == len(chunks):
-                    _persist_user_store(user_id, docs, chunks, chunk_vecs)
+            full_vecs = index if (isinstance(index, list) and len(index) == len(chunks)) else None
+            if full_vecs is not None:
+                cand_vecs = [full_vecs[i] for i in allowed_indices]
+            else:
+                cand_vecs = _hf_embed_texts([c["text"] for c in candidate_chunks])
+                if cand_vecs and len(cand_vecs) == len(chunks):
+                    _persist_user_store(user_id, docs, chunks, cand_vecs)
 
-            q_vecs = _hf_embed_texts([_BGE_QUERY_PREFIX + query.strip()]) if chunk_vecs else None
-            if chunk_vecs and q_vecs:
+            q_vecs = _hf_embed_texts([_BGE_QUERY_PREFIX + query.strip()]) if cand_vecs else None
+            if cand_vecs and q_vecs and len(cand_vecs) == len(candidate_chunks):
                 qv = q_vecs[0]
                 scored = [
-                    (sum(a * b for a, b in zip(qv, chunk_vecs[i])), chunks[i])
-                    for i in allowed_indices
+                    (sum(a * b for a, b in zip(qv, cand_vecs[j])), candidate_chunks[j])
+                    for j in range(len(candidate_chunks))
                 ]
                 scored.sort(key=lambda pair: pair[0], reverse=True)
                 ranked = [{**chunk, "score": float(score)} for score, chunk in scored[:k]]

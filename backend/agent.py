@@ -468,12 +468,18 @@ def retriever_node(state: AgentState, config: RunnableConfig):
                     target_files = [str(a) for a in prev_att]
                     break
 
+    attempts = int(state.get("rag_attempts", 0)) + 1
+    retrieval_query = query
+    q_orig = (state.get("rag_question") or "").lower()
+    if any(m in q_orig for m in ("summar", "overview", "about it", "about this", "tell me about", "what is it", "what is this", "explain", "functiolat", "function", "requirement")):
+        if "overview" not in retrieval_query.lower() and "summar" not in retrieval_query.lower():
+            retrieval_query = f"{retrieval_query} overview"
+
     chunks = (
-        retrieve_user_chunks(user_id, query, top_k=5, filenames=target_files or None)
-        if (user_id and query)
+        retrieve_user_chunks(user_id, retrieval_query, top_k=5, filenames=target_files or None)
+        if (user_id and retrieval_query)
         else []
     )
-    attempts = int(state.get("rag_attempts", 0)) + 1
 
     return {
         "rag_tool_call_id": tool_call_id,
@@ -485,10 +491,11 @@ def retriever_node(state: AgentState, config: RunnableConfig):
 
 
 def grade_docs_node(state: AgentState):
-    """Check whether the 3 retrieved chunks provide knowledge relevant to the user's question."""
+    """Check whether the retrieved chunks provide knowledge relevant to the user's question."""
     question = state.get("rag_question", "")
     query = state.get("rag_query", question)
     chunks = state.get("rag_docs") or []
+    target_files = state.get("rag_filenames") or []
     attempts = int(state.get("rag_attempts", 1))
 
     if not chunks:
@@ -499,15 +506,19 @@ def grade_docs_node(state: AgentState):
     context_text = _format_rag_chunks(chunks)
     grader_prompt = (
         "You are a strict document relevance grader.\n"
-        "Look at the user's question and the 3 retrieved document chunks.\n"
+        "Look at the user's question, any attached document filename, and the retrieved document chunks.\n"
         "Decide if the chunks contain information useful to answer the question.\n"
+        "IMPORTANT: When the user asks a broad, summary, or referential question about an attached document "
+        "(e.g., 'tell me about it', 'what is this', 'summarize', 'explain it', 'main functionality', 'requirements') "
+        "and the chunks come from that attached document, respond relevant=true so it can be summarized.\n"
         "If NOT relevant, propose a better, clearer search query using keywords or synonyms from the question.\n"
         'Respond ONLY with valid JSON: {"relevant": true or false, "rewritten_query": "..."}'
     )
+    attached_note = f"\nAttached document(s): {', '.join(target_files)}" if target_files else ""
     resp = verifier_llm.invoke(
         [
             SystemMessage(content=grader_prompt),
-            HumanMessage(content=f"User question: {question}\nSearch query used: {query}\n\n{context_text}"),
+            HumanMessage(content=f"User question: {question}{attached_note}\nSearch query used: {query}\n\n{context_text}"),
         ],
         config={"tags": ["internal_rag"]},
     )
@@ -564,19 +575,21 @@ def grade_answer_node(state: AgentState):
     question = state.get("rag_question", "")
     chunks = state.get("rag_docs") or []
     draft = state.get("rag_draft", "")
+    target_files = state.get("rag_filenames") or []
 
     context_text = _format_rag_chunks(chunks)
     sys_msg = (
         "You are a strict answer verifier.\n"
         "Check TWO things:\n"
         "1. grounded: Is every factual claim in the draft answer supported by the retrieved chunks (no hallucination or outside knowledge)?\n"
-        "2. answers_question: Does the draft answer actually address the user's question?\n"
+        "2. answers_question: Does the draft answer actually address the user's question? For broad or referential questions (e.g., 'tell me about it', 'what is this', 'summarize'), a grounded overview of the attached file counts as answers_question=true.\n"
         'Respond ONLY with valid JSON: {"grounded": true or false, "answers_question": true or false, "feedback": "short reason if false"}'
     )
+    attached_note = f"\nAttached document(s): {', '.join(target_files)}" if target_files else ""
     resp = verifier_llm.invoke(
         [
             SystemMessage(content=sys_msg),
-            HumanMessage(content=f"Question: {question}\n\nRetrieved chunks:\n{context_text}\n\nDraft answer:\n{draft}"),
+            HumanMessage(content=f"Question: {question}{attached_note}\n\nRetrieved chunks:\n{context_text}\n\nDraft answer:\n{draft}"),
         ],
         config={"tags": ["internal_rag"]},
     )
