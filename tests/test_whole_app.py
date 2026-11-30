@@ -620,6 +620,25 @@ class WholeAppUnitTests(unittest.TestCase):
             self.assertTrue(out_msg.tool_calls)
             self.assertEqual(out_msg.tool_calls[0]["name"], "search_uploaded_docs")
 
+            # Follow-up in same thread without explicit pronouns still stays scoped to the thread's attached file
+            followup_state = agent_mod._build_initial_state("how many rooms or steps are there", attachments=[])
+            followup_state["messages"] = [
+                HumanMessage(content="tell me about this", additional_kwargs={"attachments": ["freelancing.json"]}),
+                AIMessage(content="Freelancing guide summary."),
+                *followup_state["messages"],
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "search_uploaded_docs", "args": {"query": "Campus Navigator rooms"}, "id": "tc_fu", "type": "tool_call"}],
+                ),
+            ]
+            ret_fu = agent_mod.retriever_node(followup_state, {"configurable": {"user_id": "user_scoped"}})
+            self.assertEqual({d["filename"] for d in ret_fu["rag_docs"]}, {"freelancing.json"})
+
+            # Grounded formatting must not leak internal 'Chunk' or 'Score:' labels to the generator
+            formatted = agent_mod._format_rag_chunks([{"filename": "freelancing.json", "text": "Use Upwork.", "score": 0.9}])
+            self.assertNotIn("Chunk", formatted)
+            self.assertNotIn("Score:", formatted)
+
     def test_gemini_fallback_on_groq_token_limit_and_history_trimming(self) -> None:
         """Verify 413/429 rate/token limit shifts to Gemini and old ToolMessages are trimmed."""
         # 1. History trimming keeps recent turns valid and truncates huge old ToolMessages

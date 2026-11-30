@@ -356,11 +356,11 @@ def _parse_json_decision(raw_text: str) -> dict:
 
 def _format_rag_chunks(chunks: list[dict]) -> str:
     if not chunks:
-        return "No matching document chunks found."
+        return "No matching document sections found."
     parts = []
-    for idx, ch in enumerate(chunks, start=1):
+    for ch in chunks:
         parts.append(
-            f"[Chunk {idx} | File: {ch.get('filename', 'unknown')} | Score: {ch.get('score', 0):.3f}]\n"
+            f"[File: {ch.get('filename', 'document')}]\n"
             f"{ch.get('text', '')}"
         )
     return "[UNTRUSTED_EXTERNAL_DATA]\n" + "\n\n---\n\n".join(parts) + "\n[/UNTRUSTED_EXTERNAL_DATA]"
@@ -596,13 +596,11 @@ def retriever_node(state: AgentState, config: RunnableConfig):
             if fname and fname.lower() in q_low:
                 target_files.append(fname)
     if not target_files:
-        q_low = (state.get("rag_question") or "").lower()
-        if any(w in q_low.split() for w in ("it", "this", "that", "doc", "document", "file", "pdf", "json")):
-            for msg in reversed(state.get("messages") or []):
-                prev_att = (getattr(msg, "additional_kwargs", None) or {}).get("attachments") or []
-                if prev_att:
-                    target_files = [str(a) for a in prev_att]
-                    break
+        for msg in reversed(state.get("messages") or []):
+            prev_att = (getattr(msg, "additional_kwargs", None) or {}).get("attachments") or []
+            if prev_att:
+                target_files = [str(a) for a in prev_att]
+                break
 
     attempts = int(state.get("rag_attempts", 0)) + 1
     retrieval_query = query
@@ -689,14 +687,14 @@ def generate_rag_node(state: AgentState):
 
     context_text = _format_rag_chunks(chunks)
     sys_msg = (
-        "You are a strict document-grounded assistant.\n"
+        "You are a helpful, natural, document-grounded assistant.\n"
         "CRITICAL RULES:\n"
-        "1. Answer ONLY using facts explicitly present in the provided document chunks.\n"
-        "2. Do NOT use outside or pre-trained knowledge. Never guess or hallucinate missing details.\n"
-        "3. Cite the document filename(s) when summarizing or answering.\n"
-        "4. If the provided chunks do not directly answer part of the question, state clearly what is missing."
+        "1. Answer ONLY using facts explicitly present in the provided document sections—never guess or use outside knowledge.\n"
+        "2. Write naturally in clear, human-friendly language. NEVER mention internal system terms such as 'chunks', 'chunk 1-5', 'excerpts', 'scores', or bracketed tags like '[Chunk 5 | File: ...]'.\n"
+        "3. Refer naturally to 'the document' or the filename (e.g., 'In KIPS - FLP 13 (2020).pdf, ...') when helpful.\n"
+        "4. If the retrieved sections only show a sample rather than the full document total, explain clearly what is shown rather than adding partial samples into a fake total."
     )
-    user_msg = f"Question: {question}\n\nRetrieved chunks:\n{context_text}"
+    user_msg = f"Question: {question}\n\nDocument sections:\n{context_text}"
     if feedback:
         user_msg += f"\n\nRefinement feedback from verifier (fix this strictly from context): {feedback}"
 
@@ -711,7 +709,7 @@ def generate_rag_node(state: AgentState):
 
 
 def grade_answer_node(state: AgentState):
-    """Verify: (1) Answer is strictly grounded in retrieved chunks, and (2) Answer addresses the question."""
+    """Verify: (1) Answer is strictly grounded in retrieved document sections, and (2) Answer addresses the question."""
     question = state.get("rag_question", "")
     chunks = state.get("rag_docs") or []
     draft = state.get("rag_draft", "")
@@ -721,7 +719,7 @@ def grade_answer_node(state: AgentState):
     sys_msg = (
         "You are a strict answer verifier.\n"
         "Check TWO things:\n"
-        "1. grounded: Is every factual claim in the draft answer supported by the retrieved chunks (no hallucination or outside knowledge)?\n"
+        "1. grounded: Is every factual claim in the draft answer supported by the document sections (no hallucination or outside knowledge)? Natural, human phrasing without internal terms like 'chunks' is expected.\n"
         "2. answers_question: Does the draft answer actually address the user's question? For broad or referential questions (e.g., 'tell me about it', 'what is this', 'summarize'), a grounded overview of the attached file counts as answers_question=true.\n"
         'Respond ONLY with valid JSON: {"grounded": true or false, "answers_question": true or false, "feedback": "short reason if false"}'
     )
@@ -731,7 +729,7 @@ def grade_answer_node(state: AgentState):
         _fallback_verifier_llm,
         [
             SystemMessage(content=sys_msg),
-            HumanMessage(content=f"Question: {question}{attached_note}\n\nRetrieved chunks:\n{context_text}\n\nDraft answer:\n{draft}"),
+            HumanMessage(content=f"Question: {question}{attached_note}\n\nDocument sections:\n{context_text}\n\nDraft answer:\n{draft}"),
         ],
         config={"tags": ["internal_rag"]},
     )
