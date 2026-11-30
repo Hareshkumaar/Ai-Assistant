@@ -549,26 +549,97 @@ def _lexical_rank_chunks(chunks: list[dict[str, Any]], query: str, top_k: int) -
     return [{**chunk, "score": float(score)} for score, chunk in scored[:k]]
 
 
-def retrieve_user_chunks(user_id: str, query: str, top_k: int = 3) -> list[dict[str, Any]]:
-    """Run BAAI/bge-small-en-v1.5 search (local FAISS, or HF Router cosine on Vercel) with lexical fallback."""
+def _is_overview_query(query: str) -> bool:
+    low = (query or "").lower()
+    markers = (
+        "summar", "overview", "about this", "tell me about", "what is this",
+        "whats in", "what's in", "function", "functiolat", "requirement", "explain", "detail",
+    )
+    return any(m in low for m in markers)
+
+
+def _blend_overview_chunks(
+    ranked: list[dict[str, Any]],
+    candidate_chunks: list[dict[str, Any]],
+    query: str,
+    top_k: int,
+) -> list[dict[str, Any]]:
+    """For summary/broad queries, preserve top ranked matches while adding leading overview chunks."""
+    if not candidate_chunks:
+        return []
+    k = min(max(1, top_k), len(candidate_chunks))
+    if not _is_overview_query(query):
+        return ranked[:k]
+
+    seen: set[tuple[str, int]] = set()
+    blended: list[dict[str, Any]] = []
+    # Keep top ranked match(es) first so score ordering remains faithful
+    for ch in ranked[:max(1, k - 2)]:
+        key = (ch.get("doc_id", ""), int(ch.get("chunk_index", 0)))
+        if key not in seen:
+            seen.add(key)
+            blended.append(ch)
+    # Also include first 2 leading chunks so document title/purpose/intro are visible
+    for ch in candidate_chunks[:2]:
+        if len(blended) >= k:
+            break
+        key = (ch.get("doc_id", ""), int(ch.get("chunk_index", 0)))
+        if key not in seen:
+            seen.add(key)
+            blended.append({**ch, "score": float(ch.get("score", 0.5))})
+    for ch in ranked:
+        if len(blended) >= k:
+            break
+        key = (ch.get("doc_id", ""), int(ch.get("chunk_index", 0)))
+        if key not in seen:
+            seen.add(key)
+            blended.append(ch)
+    return blended[:k]
+
+
+def retrieve_user_chunks(
+    user_id: str,
+    query: str,
+    top_k: int = 5,
+    filenames: Optional[list[str]] = None,
+) -> list[dict[str, Any]]:
+    """Run BAAI/bge-small-en-v1.5 search (local FAISS, or HF Router cosine on Vercel) scoped to attached files when specified."""
     with _RAG_LOCK:
         docs, chunks, index = _load_user_store(user_id)
         if not chunks:
             return []
 
+        allowed_indices = list(range(len(chunks)))
+        if filenames:
+            wanted = {Path(f).name for f in filenames if f}
+            filtered = [i for i, c in enumerate(chunks) if c.get("filename") in wanted]
+            if filtered:
+                allowed_indices = filtered
+
+        candidate_chunks = [chunks[i] for i in allowed_indices]
+        allowed_set = set(allowed_indices)
+        k = min(max(1, top_k), len(candidate_chunks))
+
         if index is not None and not isinstance(index, list) and _vector_stack_available():
             embedder = _get_embedder()
             q_vec = _encode_texts(embedder, [_BGE_QUERY_PREFIX + query.strip()])
-            k = min(max(1, top_k), len(chunks))
-            scores, indices = index.search(q_vec, k)
+            search_k = min(len(chunks), max(k * 4, 20)) if filenames else k
+            scores, indices = index.search(q_vec, search_k)
 
             results: list[dict[str, Any]] = []
             for score, idx in zip(scores[0], indices[0]):
-                if 0 <= idx < len(chunks):
+                if 0 <= idx < len(chunks) and idx in allowed_set:
                     item = dict(chunks[idx])
                     item["score"] = float(score)
                     results.append(item)
-            return results
+            if len(results) < k:
+                seen_ids = {(r["doc_id"], r["chunk_index"]) for r in results}
+                for ch in candidate_chunks:
+                    if len(results) >= k:
+                        break
+                    if (ch["doc_id"], ch["chunk_index"]) not in seen_ids:
+                        results.append({**ch, "score": 0.0})
+            return _blend_overview_chunks(results, candidate_chunks, query, top_k=k)
 
         if _get_hf_token():
             chunk_vecs = index if (isinstance(index, list) and len(index) == len(chunks)) else None
@@ -581,11 +652,12 @@ def retrieve_user_chunks(user_id: str, query: str, top_k: int = 3) -> list[dict[
             if chunk_vecs and q_vecs:
                 qv = q_vecs[0]
                 scored = [
-                    (sum(a * b for a, b in zip(qv, cv)), chunk)
-                    for cv, chunk in zip(chunk_vecs, chunks)
+                    (sum(a * b for a, b in zip(qv, chunk_vecs[i])), chunks[i])
+                    for i in allowed_indices
                 ]
                 scored.sort(key=lambda pair: pair[0], reverse=True)
-                k = min(max(1, top_k), len(chunks))
-                return [{**chunk, "score": float(score)} for score, chunk in scored[:k]]
+                ranked = [{**chunk, "score": float(score)} for score, chunk in scored[:k]]
+                return _blend_overview_chunks(ranked, candidate_chunks, query, top_k=k)
 
-        return _lexical_rank_chunks(chunks, query, top_k=top_k)
+        ranked_lex = _lexical_rank_chunks(candidate_chunks, query, top_k=k)
+        return _blend_overview_chunks(ranked_lex, candidate_chunks, query, top_k=k)

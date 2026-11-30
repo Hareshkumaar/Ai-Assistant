@@ -104,7 +104,7 @@ verifier_llm = ChatOpenAI(
     base_url=_base_url,
     model=_model,
     temperature=0,
-    max_tokens=150,
+    max_tokens=1024,
     streaming=False,
 )
 
@@ -201,6 +201,7 @@ class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
     rag_question: str
     rag_query: str
+    rag_filenames: list[str]
     rag_tool_call_id: str
     rag_docs: list[dict]
     rag_attempts: int
@@ -414,7 +415,10 @@ def agent_node(state: AgentState, config: RunnableConfig):
         attached = (getattr(last_msg, "additional_kwargs", None) or {}).get("attachments") or []
         if attached:
             attached_names = ", ".join(str(a) for a in attached)
-            prompt += f"\nThe user attached {attached_names} with this message—call search_uploaded_docs before answering."
+            prompt += (
+                f"\nThe user attached {attached_names} with THIS message—call `search_uploaded_docs` "
+                f"and answer ONLY from {attached_names} (do not mix in older documents from earlier turns)."
+            )
 
     msgs = [SystemMessage(content=prompt), *state["messages"]]
     response = llm_with_tools.invoke(msgs)
@@ -438,7 +442,7 @@ def route_from_agent(state: AgentState) -> str:
 
 
 def retriever_node(state: AgentState, config: RunnableConfig):
-    """Fetch top 3 semantic chunks from the user's FAISS store."""
+    """Fetch top semantic chunks from the user's RAG store, scoped to attached file(s) when present."""
     user_id = (config.get("configurable") or {}).get("user_id")
     last = state["messages"][-1]
     tool_calls = getattr(last, "tool_calls", None) or []
@@ -448,12 +452,33 @@ def retriever_node(state: AgentState, config: RunnableConfig):
     initial_q = (rag_tc.get("args", {}).get("query") if rag_tc else "") or state.get("rag_question") or ""
     query = state.get("rag_query") or initial_q
 
-    chunks = retrieve_user_chunks(user_id, query, top_k=3) if (user_id and query) else []
+    target_files = list(state.get("rag_filenames") or [])
+    if not target_files and user_id:
+        q_low = (state.get("rag_question") or "").lower()
+        for doc in list_user_documents(user_id):
+            fname = doc.get("filename", "")
+            if fname and fname.lower() in q_low:
+                target_files.append(fname)
+    if not target_files:
+        q_low = (state.get("rag_question") or "").lower()
+        if any(w in q_low.split() for w in ("it", "this", "that", "doc", "document", "file", "pdf", "json")):
+            for msg in reversed(state.get("messages") or []):
+                prev_att = (getattr(msg, "additional_kwargs", None) or {}).get("attachments") or []
+                if prev_att:
+                    target_files = [str(a) for a in prev_att]
+                    break
+
+    chunks = (
+        retrieve_user_chunks(user_id, query, top_k=5, filenames=target_files or None)
+        if (user_id and query)
+        else []
+    )
     attempts = int(state.get("rag_attempts", 0)) + 1
 
     return {
         "rag_tool_call_id": tool_call_id,
         "rag_query": query,
+        "rag_filenames": target_files,
         "rag_docs": chunks,
         "rag_attempts": attempts,
     }
@@ -695,6 +720,7 @@ def _build_initial_state(
         "messages": [input_msg],
         "rag_question": user_input,
         "rag_query": "",
+        "rag_filenames": list(attachments) if (not guest and attachments) else [],
         "rag_tool_call_id": "",
         "rag_docs": [],
         "rag_attempts": 0,

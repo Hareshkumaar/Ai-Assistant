@@ -570,6 +570,40 @@ class WholeAppUnitTests(unittest.TestCase):
             # Only 1 query embedding call needed (chunk vectors restored directly from Firestore!)
             self.assertEqual(mock_open.call_count - calls_before, 1)
 
+    def test_rag_attachment_filename_scoping_and_verifier_tokens(self) -> None:
+        """Attaching a 2nd doc restricts retrieval strictly to that file and verifier_llm avoids 150-token truncation."""
+        self.assertGreaterEqual(agent_mod.verifier_llm.max_tokens or 0, 512)
+
+        with patch.object(rag_service, "_vector_stack_available", return_value=False):
+            rag_service.index_user_documents(
+                "user_scoped",
+                [
+                    ("campus_req.txt", b"Campus Navigator app helps students find rooms and teacher offices."),
+                    ("freelancing.json", b'{"title": "Start Freelancing in Pakistan", "steps": ["Upwork", "Payoneer"]}'),
+                ],
+            )
+            # Attaching freelancing.json with generic prompt returns ONLY freelancing.json, never campus_req.txt
+            hits = rag_service.retrieve_user_chunks(
+                "user_scoped",
+                "tell me about this",
+                top_k=5,
+                filenames=["freelancing.json"],
+            )
+            self.assertTrue(hits)
+            self.assertEqual({h["filename"] for h in hits}, {"freelancing.json"})
+            self.assertIn("Upwork", hits[0]["text"])
+
+            # Verify retriever_node honors state["rag_filenames"]
+            state = agent_mod._build_initial_state("tell me about this", attachments=["freelancing.json"])
+            state["messages"].append(
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "search_uploaded_docs", "args": {"query": "Campus Navigator"}, "id": "tc_scope", "type": "tool_call"}],
+                )
+            )
+            ret = agent_mod.retriever_node(state, {"configurable": {"user_id": "user_scoped"}})
+            self.assertEqual({d["filename"] for d in ret["rag_docs"]}, {"freelancing.json"})
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")
@@ -593,7 +627,7 @@ class WholeAppUnitTests(unittest.TestCase):
     # -------------------
     def test_crag_retry_rewrite_grounded_refinement_and_fallback(self) -> None:
         def _run_crag_scenario(chunks_by_query, tool_mock, verifier_mock, grader_mock):
-            def _retrieve(_uid, q, top_k=3):
+            def _retrieve(_uid, q, top_k=5, filenames=None):
                 for key, val in chunks_by_query.items():
                     if key in q.lower():
                         return val
