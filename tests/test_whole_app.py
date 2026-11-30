@@ -673,13 +673,25 @@ class WholeAppUnitTests(unittest.TestCase):
         self.assertEqual(res["messages"][0].content, "There are 100 MCQs in the file.")
         self.assertEqual(gemini_mock.invoke.call_count, 1)
 
-        # 3. GEMINI_API_KEY resolves OpenAI-compatible Gemini endpoint cleanly
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIza-test-key-123", "GEMINI_MODEL": "gemini-2.5-flash"}, clear=False):
+        # 3. GEMINI_API_KEY resolves OpenAI-compatible Gemini endpoint cleanly (and strips 'models/' prefix)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIza-test-key-123", "GEMINI_MODEL": "models/gemini-2.5-flash"}, clear=False):
             g_params = agent_mod._resolve_gemini_fallback_params()
         self.assertIsNotNone(g_params)
         self.assertEqual(g_params[0], "AIza-test-key-123")
-        self.assertIn("generativelanguage.googleapis.com", g_params[1])
+        self.assertIn("generativelanguage.googleapis.com/v1beta/openai/", g_params[1])
         self.assertEqual(g_params[2], "gemini-2.5-flash")
+
+        # 4. If primary hits 413 and first Gemini model hits 404, fallback automatically retries alternate Gemini models
+        fb_404 = MagicMock()
+        fb_404.invoke.side_effect = RuntimeError("Error code: 404")
+        alt_cls = MagicMock()
+        alt_cls.return_value.invoke.return_value = AIMessage(content="Recovered on alt Gemini.")
+        with (
+            patch.object(agent_mod, "_gemini_params", ("AIza-k", "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-1.5-flash")),
+            patch.object(agent_mod, "ChatOpenAI", alt_cls),
+        ):
+            recovered = agent_mod._invoke_with_fallback(primary_mock, fb_404, [HumanMessage(content="hi")])
+        self.assertEqual(recovered.content, "Recovered on alt Gemini.")
 
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)

@@ -6,7 +6,7 @@ from langgraph.graph.message import add_messages
 from langgraph.checkpoint.base import BaseCheckpointSaver, Checkpoint, CheckpointMetadata, CheckpointTuple
 from langgraph.checkpoint.memory import MemorySaver
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables import RunnableBinding, RunnableConfig
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from dotenv import load_dotenv
@@ -83,10 +83,24 @@ def _resolve_llm_params() -> tuple[str, Optional[str], str]:
     if _is_configured(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
         return (
             (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip(),
-            os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
-            os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+            _clean_gemini_base_url(os.getenv("GEMINI_BASE_URL")),
+            _clean_gemini_model(os.getenv("GEMINI_MODEL")),
         )
     return ("not-configured", None, "gpt-4o-mini")
+
+
+def _clean_gemini_model(raw: Optional[str]) -> str:
+    name = (raw or "gemini-2.5-flash").strip()
+    if name.startswith("models/"):
+        name = name[len("models/") :]
+    return name or "gemini-2.5-flash"
+
+
+def _clean_gemini_base_url(raw: Optional[str]) -> str:
+    url = (raw or "https://generativelanguage.googleapis.com/v1beta/openai/").strip().rstrip("/")
+    if url.endswith("generativelanguage.googleapis.com/v1beta"):
+        url += "/openai"
+    return url + "/"
 
 
 def _resolve_gemini_fallback_params() -> Optional[tuple[str, str, str]]:
@@ -99,8 +113,8 @@ def _resolve_gemini_fallback_params() -> Optional[tuple[str, str, str]]:
         return None
     return (
         key,
-        os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
-        os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+        _clean_gemini_base_url(os.getenv("GEMINI_BASE_URL")),
+        _clean_gemini_model(os.getenv("GEMINI_MODEL")),
     )
 
 
@@ -257,13 +271,47 @@ def _is_quota_or_size_error(exc: Exception) -> bool:
     )
 
 
+_GEMINI_ALT_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite")
+
+
+def _is_not_found_error(exc: Exception) -> bool:
+    return getattr(exc, "status_code", None) == 404 or "404" in str(exc)
+
+
 def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], config: Optional[dict] = None):
+    def _call(runnable: Any):
+        return runnable.invoke(msgs, config=config) if config is not None else runnable.invoke(msgs)
+
     try:
-        return primary.invoke(msgs, config=config) if config is not None else primary.invoke(msgs)
+        return _call(primary)
     except Exception as exc:
-        if fallback is not None and _is_quota_or_size_error(exc):
-            print(f"[llm] Primary limit/size error ({type(exc).__name__}) -> falling back to Gemini", flush=True)
-            return fallback.invoke(msgs, config=config) if config is not None else fallback.invoke(msgs)
+        if fallback is not None and (_is_quota_or_size_error(exc) or _is_not_found_error(exc)):
+            print(f"[llm] Primary error ({type(exc).__name__}) -> falling back to Gemini", flush=True)
+            try:
+                return _call(fallback)
+            except Exception as fb_exc:
+                if _is_not_found_error(fb_exc) and _gemini_params:
+                    g_key, g_url, first_model = _gemini_params
+                    is_tool_bound = isinstance(fallback, RunnableBinding)
+                    base_fb = fallback.bound if is_tool_bound else fallback
+                    for alt_model in _GEMINI_ALT_MODELS:
+                        if alt_model == first_model:
+                            continue
+                        alt_llm = ChatOpenAI(
+                            api_key=g_key,
+                            base_url=g_url,
+                            model=alt_model,
+                            streaming=bool(getattr(base_fb, "streaming", False)),
+                            temperature=getattr(base_fb, "temperature", 0.7),
+                            max_tokens=getattr(base_fb, "max_tokens", None),
+                        )
+                        alt_runnable = alt_llm.bind_tools(tools) if is_tool_bound else alt_llm
+                        try:
+                            return _call(alt_runnable)
+                        except Exception as alt_exc:
+                            if not _is_not_found_error(alt_exc):
+                                raise
+                raise
         raise
 
 
