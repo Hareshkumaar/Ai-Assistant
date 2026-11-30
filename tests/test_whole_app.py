@@ -757,6 +757,16 @@ class WholeAppUnitTests(unittest.TestCase):
         self.assertEqual(res_alias.content, "Fast reply")
         self.assertNotIn("generationConfig", alias_bodies[0])
 
+        # 10. If primary hits 429 or Gemini fails, fast same-key Groq backup models handle the reply cleanly
+        p_429 = MagicMock()
+        p_429.invoke.side_effect = RuntimeError("Error code: 429 - Rate limit reached")
+        g_fail = MagicMock()
+        g_fail.invoke.side_effect = RuntimeError("Gemini REST 503")
+        with patch.object(agent_mod, "_try_groq_backups", return_value=AIMessage(content="Groq backup ok")) as gb_mock:
+            res_gb = agent_mod._invoke_with_fallback(p_429, g_fail, [HumanMessage(content="hi")])
+        self.assertEqual(res_gb.content, "Groq backup ok")
+        self.assertEqual(gb_mock.call_count, 1)
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")

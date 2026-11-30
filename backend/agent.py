@@ -445,31 +445,85 @@ def _is_retryable_fallback_error(exc: Exception) -> bool:
     return any(m in low for m in ("404", "429", "500", "502", "503", "504", "unavailable", "high demand", "quota"))
 
 
+_GROQ_ALT_MODELS = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+
+
+def _try_groq_backups(primary: Any, msgs: list[BaseMessage], config: Optional[dict] = None) -> Optional[AIMessage]:
+    """Fail over across alternate fast Groq models (separate TPM buckets) on the same GROQ_API_KEY."""
+    if not (_base_url and "groq.com" in _base_url and _is_configured(_api_key) and _api_key != "not-configured"):
+        return None
+    is_tool_bound = isinstance(primary, RunnableBinding)
+    base_p = primary.bound if is_tool_bound else primary
+    for alt_model in _GROQ_ALT_MODELS:
+        if alt_model == _model:
+            continue
+        try:
+            alt_llm = ChatOpenAI(
+                api_key=_api_key,
+                base_url=_base_url,
+                model=alt_model,
+                streaming=bool(getattr(base_p, "streaming", False)),
+                temperature=getattr(base_p, "temperature", 0.7),
+                max_tokens=getattr(base_p, "max_tokens", None),
+                use_responses_api=False,
+            )
+            alt_runnable = alt_llm.bind_tools(tools) if is_tool_bound else alt_llm
+            return alt_runnable.invoke(msgs, config=config) if config is not None else alt_runnable.invoke(msgs)
+        except Exception:
+            continue
+    return None
+
+
 def _invoke_with_fallback(primary: Any, fallback: Any, msgs: list[BaseMessage], config: Optional[dict] = None):
     global _PREFER_NATIVE_GEMINI
 
-    def _call(runnable: Any):
-        return runnable.invoke(msgs, config=config) if config is not None else runnable.invoke(msgs)
+    def _call(runnable: Any, call_msgs: list[BaseMessage] = msgs):
+        return runnable.invoke(call_msgs, config=config) if config is not None else runnable.invoke(call_msgs)
+
+    def _call_gemini(call_msgs: list[BaseMessage]) -> AIMessage:
+        global _PREFER_NATIVE_GEMINI
+        if _PREFER_NATIVE_GEMINI and _gemini_params:
+            g_key, _, first_model = _gemini_params
+            return _invoke_gemini_native_rest(g_key, first_model, call_msgs)
+        try:
+            return fallback.invoke(call_msgs, config=config) if config is not None else fallback.invoke(call_msgs)
+        except Exception as fb_exc:
+            if _gemini_params and _is_retryable_fallback_error(fb_exc):
+                if _is_not_found_error(fb_exc) or getattr(fb_exc, "status_code", None) == 400:
+                    _PREFER_NATIVE_GEMINI = True
+                g_key, _, first_model = _gemini_params
+                return _invoke_gemini_native_rest(g_key, first_model, call_msgs)
+            raise
 
     try:
         return _call(primary)
     except Exception as exc:
-        if fallback is not None and (
-            _is_quota_or_size_error(exc) or _is_not_found_error(exc) or _is_retryable_fallback_error(exc)
-        ):
-            print(f"[llm] Primary error ({type(exc).__name__}) -> falling back to Gemini", flush=True)
-            if _PREFER_NATIVE_GEMINI and _gemini_params:
-                g_key, _, first_model = _gemini_params
-                return _invoke_gemini_native_rest(g_key, first_model, msgs)
-            try:
-                return _call(fallback)
-            except Exception as fb_exc:
-                if _gemini_params and _is_retryable_fallback_error(fb_exc):
-                    if _is_not_found_error(fb_exc) or getattr(fb_exc, "status_code", None) == 400:
-                        _PREFER_NATIVE_GEMINI = True
-                    g_key, _, first_model = _gemini_params
-                    return _invoke_gemini_native_rest(g_key, first_model, msgs)
-                raise
+        if _is_quota_or_size_error(exc) or _is_not_found_error(exc) or _is_retryable_fallback_error(exc):
+            is_too_large = "413" in str(exc) or "request too large" in str(exc).lower()
+            # For Groq 429/rate-limits, try fast same-key Groq backup models first (<0.6s)
+            if not is_too_large:
+                groq_res = _try_groq_backups(primary, msgs, config=config)
+                if groq_res is not None:
+                    return groq_res
+
+            # Try Gemini if configured (handles >8,000 TPM requests cleanly)
+            if fallback is not None:
+                print(f"[llm] Primary error ({type(exc).__name__}) -> falling back to Gemini", flush=True)
+                try:
+                    return _call_gemini(msgs)
+                except Exception:
+                    pass
+
+            # Last resort: compact to system + latest turn and retry primary/Groq backups so user still gets a reply
+            compact_msgs = [msgs[0], msgs[-1]] if len(msgs) > 2 else msgs
+            groq_compact = _try_groq_backups(primary, compact_msgs, config=config)
+            if groq_compact is not None:
+                return groq_compact
+            if len(compact_msgs) < len(msgs):
+                try:
+                    return _call(primary, compact_msgs)
+                except Exception:
+                    pass
         if _is_retryable_fallback_error(exc) and _base_url and "generativelanguage.googleapis.com" in _base_url:
             return _invoke_gemini_native_rest(_api_key, _model, msgs)
         raise
