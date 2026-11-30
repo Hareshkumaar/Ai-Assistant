@@ -604,6 +604,22 @@ class WholeAppUnitTests(unittest.TestCase):
             ret = agent_mod.retriever_node(state, {"configurable": {"user_id": "user_scoped"}})
             self.assertEqual({d["filename"] for d in ret["rag_docs"]}, {"freelancing.json"})
 
+            # Attached message after unrelated chat turn must route to search_uploaded_docs, never repeat prior topic
+            multi_state = agent_mod._build_initial_state("tell me about this", attachments=["freelancing.json"])
+            multi_state["messages"] = [
+                HumanMessage(content="ok tell me todays petrol rate in pk"),
+                AIMessage(content="Petrol price in Pakistan is Rs 312.00 per litre."),
+                *multi_state["messages"],
+            ]
+            bad_llm = MagicMock()
+            bad_llm.invoke.return_value = AIMessage(content="Here is a rundown of the current petrol situation...")
+            with patch.object(agent_mod, "llm_with_tools", bad_llm):
+                out_msg = agent_mod.agent_node(multi_state, {"configurable": {"user_id": "user_scoped"}})["messages"][0]
+            sent_human = bad_llm.invoke.call_args[0][0][-1]
+            self.assertIn("[Attached file(s): freelancing.json]", sent_human.content)
+            self.assertTrue(out_msg.tool_calls)
+            self.assertEqual(out_msg.tool_calls[0]["name"], "search_uploaded_docs")
+
     def test_upload_limits_and_proxy_secure_cookie(self) -> None:
         user_client = TestClient(main_mod.app)
         self._signup_and_login(user_client, "Sec", "sec@example.com")

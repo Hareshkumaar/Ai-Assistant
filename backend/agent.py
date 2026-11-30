@@ -16,6 +16,7 @@ import re
 import threading
 import time
 import json
+import uuid
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -410,8 +411,11 @@ def agent_node(state: AgentState, config: RunnableConfig):
     else:
         prompt += "\n\nUser currently has no uploaded documents."
 
-    if state["messages"]:
-        last_msg = state["messages"][-1]
+    history = list(state["messages"])
+    attached: list[str] = []
+    attached_names = ""
+    if history:
+        last_msg = history[-1]
         attached = (getattr(last_msg, "additional_kwargs", None) or {}).get("attachments") or []
         if attached:
             attached_names = ", ".join(str(a) for a in attached)
@@ -419,9 +423,30 @@ def agent_node(state: AgentState, config: RunnableConfig):
                 f"\nThe user attached {attached_names} with THIS message—call `search_uploaded_docs` "
                 f"and answer ONLY from {attached_names} (do not mix in older documents from earlier turns)."
             )
+            if isinstance(last_msg, HumanMessage):
+                user_text = last_msg.content if isinstance(last_msg.content, str) else str(last_msg.content)
+                history[-1] = HumanMessage(content=f"[Attached file(s): {attached_names}]\n{user_text}")
 
-    msgs = [SystemMessage(content=prompt), *state["messages"]]
-    response = llm_with_tools.invoke(msgs)
+    msgs = [SystemMessage(content=prompt), *history]
+    if attached:
+        response = llm_with_tools.invoke(msgs, config={"tags": ["internal_rag"]})
+        tool_calls = getattr(response, "tool_calls", None) or []
+        if not any(tc.get("name") == "search_uploaded_docs" for tc in tool_calls):
+            raw_text = state["messages"][-1].content
+            q_text = raw_text if isinstance(raw_text, str) else str(raw_text)
+            response = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_uploaded_docs",
+                        "args": {"query": f"{attached_names} {q_text}".strip()},
+                        "id": f"call_att_{uuid.uuid4().hex[:12]}",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+    else:
+        response = llm_with_tools.invoke(msgs)
     return {"messages": [response]}
 
 
